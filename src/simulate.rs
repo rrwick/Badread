@@ -554,6 +554,88 @@ fn progress_message(count: usize, bp: usize, target: usize) -> String {
 mod tests {
     use super::*;
 
+    fn fragment_generator() -> FragmentGenerator {
+        let contig = crate::misc::Contig {
+            sequence: b"GATTACAA".to_vec(),
+            depth: 1.0,
+            circular: false,
+            hairpin_left: false,
+            hairpin_right: false,
+        };
+        let reverse_refs = vec![reverse_complement(&contig.sequence)];
+        let refs = Reference::from([("ref".to_string(), contig)]);
+        FragmentGenerator {
+            contig_weights: get_ref_contig_weights(&refs),
+            refs,
+            reverse_refs,
+            lengths: FragmentLengths::new("200,0"),
+            start: Adapter::new("100,100", "ACG", "start"),
+            end: Adapter::new("100,100", "GCA", "end"),
+            junk_rate: 0.0,
+            random_rate: 0.0,
+            chimera_rate: 0.0,
+            glitches: [0.0; 3],
+        }
+    }
+
+    #[test]
+    fn test_linear_and_circular_fragments() {
+        // Seed 0 picks the reverse strand and starts at position 6 of TTGTAATC.
+        let mut generator = fragment_generator();
+        let (seq, info) = generator.get_real_fragment(5, &mut Random::new(0)).unwrap();
+        assert_eq!(seq, b"TC");
+        assert_eq!(info, "ref,-strand,6-8");
+
+        generator.refs[0].circular = true;
+        let (seq, info) = generator.get_real_fragment(5, &mut Random::new(0)).unwrap();
+        assert_eq!(seq, b"TCTTG");
+        assert_eq!(info, "ref,-strand,6-11");
+        assert!(generator.get_real_fragment(8, &mut Random::new(0)).is_some());
+        assert!(generator.get_real_fragment(9, &mut Random::new(0)).is_none());
+    }
+
+    #[test]
+    fn test_hairpin_readthrough() {
+        // Each strand can only cross its own hairpin and must stop at the mirrored start.
+        let mut generator = fragment_generator();
+        generator.refs[0].hairpin_left = true;
+        let (seq, info) = generator.get_real_fragment(20, &mut Random::new(0)).unwrap();
+        assert_eq!(seq, b"TCGA");
+        assert_eq!(info, "ref,-strand,6-8 (hairpin) 0-2");
+        let (seq, info) = generator.get_real_fragment(20, &mut Random::new(1)).unwrap();
+        assert_eq!(seq, b"GATTACAA");
+        assert_eq!(info, "ref,+strand,0-8");
+
+        generator.refs[0].hairpin_right = true;
+        let (seq, info) = generator.get_real_fragment(20, &mut Random::new(1)).unwrap();
+        assert_eq!(seq, b"ATTACAATTGTAAT");
+        assert_eq!(info, "ref,+strand,1-8 (hairpin) 0-7");
+    }
+
+    #[test]
+    fn test_full_and_disabled_adapters() {
+        let mut generator = fragment_generator();
+        let mut rng = Random::new(42);
+        let (seq, _) = generator.build_fragment(&mut rng);
+        assert!(seq.starts_with(b"ACG") && seq.ends_with(b"GCA"));
+        assert_eq!(seq.len(), 3 + 8 + 3);
+
+        generator.start.rate = 0.0;
+        generator.end.amount = 0.0;
+        let (seq, _) = generator.build_fragment(&mut rng);
+        assert!(seq == b"GATTACAA" || seq == b"TTGTAATC");
+    }
+
+    #[test]
+    fn test_perfect_read() {
+        let fragment = b"AGCTTGGACTCGTAGACAGT";
+        let read = sequence_fragment(fragment, 1.0, &ErrorModel::new("random"),
+                                     &QScoreModel::new("ideal"), &mut Random::new(42));
+        assert_eq!(read.sequence, fragment);
+        assert_eq!(read.qualities.len(), fragment.len());
+        assert_eq!(read.identity, 1.0);
+    }
+
     #[test]
     fn test_target_sizes() {
         let cases = [("10", 10), ("0.5x", 5), ("0.25X", 2), ("0.35X", 4),
@@ -594,6 +676,18 @@ mod tests {
     }
 
     #[test]
+    fn test_glitch_limits() {
+        // Positive means below one give a geometric draw of exactly one base.
+        let mut rng = Random::new(42);
+        let seq = b"ACGTAC".to_vec();
+        assert_eq!(add_glitches(seq.clone(), [0.0, 1.0, 1.0], &mut rng), seq);
+        assert_eq!(add_glitches(seq.clone(), [0.5, 0.0, 0.5], &mut rng), b"AGA");
+        let longer = add_glitches(seq.clone(), [0.5, 0.5, 0.0], &mut rng);
+        assert_eq!(longer.len(), 2 * seq.len() - 1);
+        assert_eq!(longer.into_iter().step_by(2).collect::<Vec<_>>(), seq);
+    }
+
+    #[test]
     fn test_seeded_glitches() {
         let mut rng = Random::new(27);
         let seq = add_glitches(b"ACGT".repeat(7), [5.0, 3.0, 2.0], &mut rng);
@@ -602,7 +696,7 @@ mod tests {
 
     #[test]
     fn test_single_contig_ignores_depth() {
-        let mut refs = load_fasta(Path::new("test/test_alignment_ref.fasta"));
+        let mut refs = load_fasta(Path::new("tests/data/test_alignment_ref.fasta"));
         refs[0].depth = 0.0;
         let weights = get_ref_contig_weights(&refs);
         assert_eq!(Random::new(42).weighted_index(&weights), 0);
@@ -620,8 +714,24 @@ mod tests {
     }
 
     #[test]
+    fn test_weights_use_both_depth_and_length() {
+        // C is twice as long as D at equal depth. E is half as long as F at four times the
+        // depth. Both references should therefore give identical draws with the same seed.
+        let first = load_fasta(Path::new("tests/data/test_ref_3.fasta"));
+        let second = load_fasta(Path::new("tests/data/test_ref_4.fasta"));
+        let first_weights = get_ref_contig_weights(&first);
+        let second_weights = get_ref_contig_weights(&second);
+        let mut first_rng = Random::new(42);
+        let mut second_rng = Random::new(42);
+        for _ in 0..100 {
+            assert_eq!(first_rng.weighted_index(&first_weights),
+                       second_rng.weighted_index(&second_weights));
+        }
+    }
+
+    #[test]
     fn test_weighted_contig_order() {
-        let refs = load_fasta(Path::new("test/test_ref_2.fasta"));
+        let refs = load_fasta(Path::new("tests/data/test_ref_2.fasta"));
         let weights = get_ref_contig_weights(&refs);
         let mut rng = Random::new(42);
         let names: Vec<_> = (0..16).map(|_| {
@@ -635,7 +745,7 @@ mod tests {
         let lengths = FragmentLengths::new("160,130");
         for bias in [false, true] {
             let mut rng = Random::new(52);
-            let mut refs = load_fasta(Path::new("test/test_ref_5.fasta"));
+            let mut refs = load_fasta(Path::new("tests/data/test_ref_5.fasta"));
             adjust_depths(&mut refs, &lengths, bias, &mut rng);
             assert_eq!(refs["G"].depth, 1.0);
             assert_eq!(refs["H"].depth, if bias { 100.0 } else { 2991.0405733553757 });

@@ -72,8 +72,8 @@ macro_rules! model {
     ($name:literal) => {
         BuiltIn {
             name: $name,
-            error: include_bytes!(concat!("../badread/error_models/", $name, ".gz")),
-            qscore: include_bytes!(concat!("../badread/qscore_models/", $name, ".gz")),
+            error: include_bytes!(concat!("../models/error_models/", $name, ".gz")),
+            qscore: include_bytes!(concat!("../models/qscore_models/", $name, ".gz")),
         }
     };
 }
@@ -335,13 +335,13 @@ mod tests {
 
     #[test]
     fn test_fasta_metadata_and_gzip() {
-        let refs = load_fasta(Path::new("test/test_ref_1.fasta"));
-        assert_eq!(refs, load_fasta(Path::new("test/test_ref_1.fasta.gz")));
+        let refs = load_fasta(Path::new("tests/data/test_ref_1.fasta"));
+        assert_eq!(refs, load_fasta(Path::new("tests/data/test_ref_1.fasta.gz")));
         assert_eq!(refs.keys().next().unwrap(), "A");
         assert_eq!(refs["K"].depth, 1.23456);
         assert!(refs["D"].circular);
         assert!(!refs["H"].circular);
-        let bad = load_fasta(Path::new("test/test_ref_1_bad.fasta"));
+        let bad = load_fasta(Path::new("tests/data/test_ref_1_bad.fasta"));
         assert_eq!(bad["C"].depth, 1.0);
         let hairpins = load_fasta(Path::new("tests/data/hairpin.fasta"));
         assert!(hairpins["left"].hairpin_left && hairpins["right"].hairpin_right);
@@ -350,20 +350,44 @@ mod tests {
     #[test]
     #[should_panic(expected = "cannot use bzip2")]
     fn test_reject_bzip() {
-        load_fasta(Path::new("test/test_ref_1.fasta.bz2"));
+        load_fasta(Path::new("tests/data/test_ref_1.fasta.bz2"));
     }
 
     #[test]
     #[should_panic(expected = "cannot use zip")]
     fn test_reject_zip() {
-        load_fasta(Path::new("test/test_ref_1.fasta.zip"));
+        load_fasta(Path::new("tests/data/test_ref_1.fasta.zip"));
+    }
+
+    #[test]
+    #[should_panic(expected = "could not read tests/data/test_bad_file")]
+    fn test_invalid_utf8() {
+        load_fasta(Path::new("tests/data/test_bad_file"));
+    }
+
+    #[test]
+    #[should_panic(expected = "is not FASTA format")]
+    fn test_invalid_fasta() {
+        load_fasta(Path::new("tests/data/test_alignment.paf"));
+    }
+
+    #[test]
+    #[should_panic(expected = "is not FASTQ format")]
+    fn test_fasta_instead_of_fastq() {
+        load_fastq(Path::new("tests/data/test_alignment_reads.fasta"));
+    }
+
+    #[test]
+    #[should_panic(expected = "is not FASTQ format")]
+    fn test_empty_fastq() {
+        load_fastq(Path::new("tests/data/test_empty_file"));
     }
 
     #[test]
     fn test_fastq_blank_lines() {
-        let reads = load_fastq(Path::new("test/test_reads_1.fastq"));
+        let reads = load_fastq(Path::new("tests/data/test_reads_1.fastq"));
         assert_eq!(reads.len(), 3);
-        assert_eq!(reads, load_fastq(Path::new("test/test_reads_2.fastq")));
+        assert_eq!(reads, load_fastq(Path::new("tests/data/test_reads_2.fastq")));
     }
 
     #[test]

@@ -111,6 +111,25 @@ mod tests {
     }
 
     #[test]
+    fn test_gamma_parameters() {
+        let lengths = FragmentLengths::new("3000,2000");
+        assert_eq!(lengths.shape, 2.25);
+        assert_eq!(lengths.scale, 4000.0 / 3.0);
+        let mut rng = Random::new(7);
+        let short = FragmentLengths::new("101,1000");
+        for _ in 0..100 {
+            assert!(short.get_fragment_length(&mut rng) >= 1);
+        }
+    }
+
+    #[test]
+    #[should_panic(expected = "mean read length must be at least")]
+    fn test_minimum_mean_length() {
+        // v0.4.2 rejects the boundary value too.
+        FragmentLengths::new("100,0");
+    }
+
+    #[test]
     fn test_n50() {
         assert_eq!(find_n50(2.25, 3000.0 / 4000000.0), 3898);
         assert_eq!(find_n50(300.0_f64.powi(2) / 180.0_f64.powi(2), 300.0 / 32400.0), 373);

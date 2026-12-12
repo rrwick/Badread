@@ -325,7 +325,7 @@ mod tests {
     fn test_seeded_alternatives() {
         for row in include_str!("../tests/data/models.tsv").lines() {
             let fields: Vec<_> = row.split('\t').collect();
-            let name = if fields[0] == "custom" { "test/4-mer_error_model" } else { fields[0] };
+            let name = if fields[0] == "custom" { "tests/data/4-mer_error_model" } else { fields[0] };
             let model = ErrorModel::new(name);
             let mut kmers: Vec<_> = model.distributions.keys().collect();
             assert_eq!(kmers.len(), fields[1].parse::<usize>().unwrap());
@@ -365,6 +365,18 @@ mod tests {
                 assert_eq!(aligned.base(i), part.as_bytes());
             }
         }
+    }
+
+    #[test]
+    #[should_panic(expected = "are you sure your read file and alignment file match?")]
+    fn test_mismatched_read_names() {
+        let inputs = crate::ModelInputs {
+            reference: "tests/data/test_alignment_ref.fasta".into(),
+            reads: "tests/data/test_alignment_reads_bad_names.fastq".into(),
+            alignment: "tests/data/test_alignment.paf".into(),
+            max_alignments: None,
+        };
+        error_model(ErrorModelArgs { inputs, k_size: 4, max_alt: 25 });
     }
 
     #[test]

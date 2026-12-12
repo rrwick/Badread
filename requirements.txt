@@ -1,4 +1,0 @@
-edlib
-numpy
-matplotlib
-scipy

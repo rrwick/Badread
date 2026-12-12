@@ -50,7 +50,7 @@ fn test_every_bundled_alternative() {
     for row in data.lines().filter(|line| line.starts_with("model\t")) {
         let fields: Vec<_> = row.split('\t').collect();
         let name = fields[1];
-        let file = File::open(format!("badread/error_models/{name}.gz")).unwrap();
+        let file = File::open(format!("models/error_models/{name}.gz")).unwrap();
         let mut digest = Sha256::new();
         let mut count = 0;
         for line in BufReader::new(GzDecoder::new(file)).lines() {
@@ -75,7 +75,7 @@ fn test_every_bundled_alternative() {
 
 #[test]
 fn test_paf_orientation_and_limit() {
-    let path = std::path::Path::new("test/test_alignment.paf");
+    let path = std::path::Path::new("tests/data/test_alignment.paf");
     assert_eq!(super::load_alignments(path, Some(1)).len(), 1);
     let rows = super::load_alignments(path, None);
     assert_eq!(rows.len(), 2);
@@ -84,8 +84,8 @@ fn test_paf_orientation_and_limit() {
     assert_eq!(rows[0].cigar, [(798, b'M'), (1, b'I'), (639, b'M')]);
     assert_eq!(rows[1].cigar, [(265, b'M'), (1, b'D'), (863, b'M')]);
     let inputs = crate::ModelInputs {
-        reference: "test/test_alignment_ref.fasta".into(),
-        reads: "test/test_alignment_reads.fastq".into(),
+        reference: "tests/data/test_alignment_ref.fasta".into(),
+        reads: "tests/data/test_alignment_reads.fastq".into(),
         alignment: path.into(),
         max_alignments: None,
     };

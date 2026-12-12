@@ -137,6 +137,24 @@ mod tests {
     }
 
     #[test]
+    fn test_beta_distribution() {
+        let identities = Identities::new("95,99,2.5");
+        let mut rng = Random::new(42);
+        let samples: Vec<_> = (0..10_000).map(|_| identities.get_identity(&mut rng)).collect();
+        assert!(samples.iter().all(|&x| (0.0..=0.99).contains(&x)));
+        let mean = samples.iter().sum::<f64>() / samples.len() as f64;
+        let variance = samples.iter().map(|x| (x - mean).powi(2)).sum::<f64>() / samples.len() as f64;
+        assert!((mean - 0.95).abs() < 0.002);
+        assert!((variance.sqrt() - 0.025).abs() < 0.002);
+    }
+
+    #[test]
+    #[should_panic(expected = "cannot be larger than max identity")]
+    fn test_mean_above_max() {
+        Identities::new("95,90,2");
+    }
+
+    #[test]
     #[should_panic(expected = "invalid beta parameters")]
     fn test_invalid_beta() {
         Identities::new("95,99,50");

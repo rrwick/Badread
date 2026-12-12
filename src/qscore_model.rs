@@ -311,10 +311,38 @@ mod tests {
     }
 
     #[test]
+    fn test_deletions_at_read_ends() {
+        // Both alignments caused crashes in earlier versions of get_qscores.
+        let model = QScoreModel::new("nanopore2018");
+        let mut rng = Random::new(42);
+        let seq = b"CGGGCGCAACGCGTTCGATGCTCCACGTCAGTGAGCCTAAGCATATAAGCGAAAGGCT";
+        let frag = b"CGTCCGCTACGGCGGCAGTTCCCCATTCTTCCCCCGCATCGAGTGATAAACCGTAAACATGGGCGTAGACGGCATCCCCT";
+        assert!(align(seq, frag).ends_with(b"D"));
+        assert_eq!(get_qscores(seq, frag, &model, &mut rng).0.len(), seq.len());
+
+        let seq = b"CGGCGGCAGTTCCCCATTCTTCCCCCGCATCGAGTGATAAACCGTAAACATGGGCGTAGACGGCATCCCCT";
+        let frag = b"ATATCGGCGGCAGTTCCCCATTCTTCCCCCGCATCGAGTGATAAACCGTAAACATGGGCGTAGACGGCATCCCCT";
+        assert!(align(seq, frag).starts_with(b"D"));
+        assert_eq!(get_qscores(seq, frag, &model, &mut rng).0.len(), seq.len());
+    }
+
+    #[test]
+    #[should_panic(expected = "are you sure your reference file and alignment file match?")]
+    fn test_mismatched_reference_names() {
+        let inputs = crate::ModelInputs {
+            reference: "tests/data/test_alignment_ref_bad_names.fasta".into(),
+            reads: "tests/data/test_alignment_reads.fastq".into(),
+            alignment: "tests/data/test_alignment.paf".into(),
+            max_alignments: None,
+        };
+        qscore_model(QScoreModelArgs { inputs, k_size: 3, max_del: 6, min_occur: 1, max_output: 10 });
+    }
+
+    #[test]
     fn test_seeded_qscores() {
         for row in include_str!("../tests/data/models.tsv").lines() {
             let fields: Vec<_> = row.split('\t').collect();
-            let name = if fields[0] == "custom" { "test/simple_qscore_model" } else { fields[0] };
+            let name = if fields[0] == "custom" { "tests/data/simple_qscore_model" } else { fields[0] };
             let model = QScoreModel::new(name);
             let mut cigars: Vec<_> = model.distributions.keys().collect();
             assert_eq!(cigars.len(), fields[2].parse::<usize>().unwrap());
@@ -350,6 +378,6 @@ mod tests {
     #[test]
     #[should_panic(expected = "valid qscore model")]
     fn test_malformed_file() {
-        QScoreModel::new("test/simple_qscore_model_bad_format");
+        QScoreModel::new("tests/data/simple_qscore_model_bad_format");
     }
 }
