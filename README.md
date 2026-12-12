@@ -7,16 +7,14 @@ Badread does not try to be best at imitating real reads (though it's not too bad
 Badread is published in the [Journal of Open Source Software](http://joss.theoj.org). If you use it in your research, please cite this manuscript:<br>
 > Wick RR. Badread: simulation of error-prone long reads. _Journal of Open Source Software_. 2019;4(36):1316. doi:[10.21105/joss.01316](https://doi.org/10.21105/joss.01316).
 
-[![Coverage Status](https://coveralls.io/repos/github/rrwick/Badread/badge.svg?branch=master&service=github)](https://coveralls.io/github/rrwick/Badread?branch=master) [![License GPL v3](https://img.shields.io/badge/license-GPL%20v3-blue.svg)](https://www.gnu.org/licenses/gpl-3.0.en.html) [![status](http://joss.theoj.org/papers/a9ae38312391668801949ddc59e10cb1/status.svg)](http://joss.theoj.org/papers/a9ae38312391668801949ddc59e10cb1) [![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.2622997.svg)](https://doi.org/10.5281/zenodo.2622997)
+[![License GPL v3](https://img.shields.io/badge/license-GPL%20v3-blue.svg)](https://www.gnu.org/licenses/gpl-3.0.en.html) [![status](http://joss.theoj.org/papers/a9ae38312391668801949ddc59e10cb1/status.svg)](http://joss.theoj.org/papers/a9ae38312391668801949ddc59e10cb1) [![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.2622997.svg)](https://doi.org/10.5281/zenodo.2622997)
 
 
 ## Table of contents
 
 - [Table of contents](#table-of-contents)
-- [Requirements](#requirements)
+- [2026 update](#2026-update)
 - [Installation](#installation)
-  - [Install from source](#install-from-source)
-  - [Run without installation](#run-without-installation)
 - [Quick usage](#quick-usage)
 - [Method](#method)
 - [Detailed usage](#detailed-usage)
@@ -35,47 +33,43 @@ Badread is published in the [Journal of Open Source Software](http://joss.theoj.
 - [License](#license)
 
 
+## 2026 update
 
-
-## Requirements
-
-Badread runs on MacOS and Linux. It may not work natively on Windows (I haven't tried) but can be run using the [Windows subsystem for Linux](https://docs.microsoft.com/en-us/windows/wsl/install-win10). It requires [Python](https://www.python.org/) 3.6 or later.
-
-To install Badread you'll need [pip](https://pypi.org/project/pip/) and [Git](https://git-scm.com/book/en/v2/Getting-Started-Installing-Git). It also uses a few Python packages ([Edlib](https://github.com/Martinsos/edlib/tree/master/bindings/python), [NumPy](http://www.numpy.org/), [SciPy](https://www.scipy.org/) and [Matplotlib](https://matplotlib.org/)) but these should be taken care of by the installation process.
+Badread was originally written in Python, but as of December 2026, I reimplemented it (using AI) in Rust. v0.5.0 (the first Rust version) should be functionally identical to v0.4.2 (the last Python version) for most users, but about 10× faster. For more details about the Python-to-Rust reimplementation of Badread, see [this blog post](https://rrwick.github.io/2026/12/13/badread-rust.html).
 
 
 
 
 ## Installation
 
-### Install from source
+### From pre-built binaries
 
-You can install Badread using pip, either from a local copy:
+Badread compiles to a single executable binary (`badread`), which makes installation easy!
+
+You can find pre-built binaries for common OSs/CPUs on the [releases page](https://github.com/rrwick/Badread/releases). If you use one of these OSs/CPUs, download the appropriate binary for your system and put the `badread` file in a directory that's in your `PATH` variable, e.g. `/usr/local/bin/` or `~/.local/bin/`.
+
+Alternatively, you don't need to install Badread at all. Instead, just run it from wherever the `badread` executable happens to be, like this: `/some/path/to/badread --help`.
+
+
+### From conda
+
+Badread is on [Bioconda](https://anaconda.org/bioconda/badread) for Linux and macOS (x86-64 and ARM64). You can create a conda environment and install it like this:
+```bash
+conda create -n badread -c conda-forge -c bioconda badread
+conda activate badread
+```
+
+
+### From source
+
+If you are using incompatible hardware or a different OS, then you'll have to build Badread from source. [Install Rust](https://www.rust-lang.org/tools/install) if you don't already have it. Then clone and build Badread like this:
 ```bash
 git clone https://github.com/rrwick/Badread.git
-pip3 install ./Badread
-badread --help
+cd Badread
+cargo build --release
 ```
 
-Or directly from GitHub:
-```bash
-pip3 install git+https://github.com/rrwick/Badread.git
-badread --help
-```
-
-If these installation commands aren't working for you (e.g. an error message like `Command 'pip3' not found` or `command 'gcc' failed with exit status 1`) then check out the [installation issues page on the wiki](https://github.com/rrwick/Badread/wiki/Installation-issues).
-
-
-### Run without installation
-
-Badread can also be run directly from its repository by using the `badread-runner.py` script, no installation required:
-
-```bash
-git clone https://github.com/rrwick/Badread.git
-Badread/badread-runner.py -h
-```
-
-If you run Badread this way, it's up to you to make sure that all [necessary Python packages](#requirements) are installed.
+You'll find the freshly built executable in `target/release/badread`, which you can then move to an appropriate location that's in your `PATH` variable.
 
 
 
@@ -151,9 +145,9 @@ Here is an overview of how Badread makes each of its reads:
 
 7. 'Sequence' the fragment by adding errors until it has the target percent identity.
     * Errors are chosen using the [error model](#error-model) and are added at random positions in the read.
-    * This step performs periodic alignments between the original fragment and the error-added sequence, so Badread can track the read's actual identity. This allow it to be precise (if Badread is aiming for a 91.5% identity read, it will be very close to 91.5% identity) but slow. If you find that Badread is too slow, check out [the wiki page on running it in parallel](https://github.com/rrwick/Badread/wiki/Running-in-parallel).
+    * This step performs periodic alignments between the original fragment and the error-added sequence, so Badread can track the read's actual identity. This allows it to be precise (if Badread is aiming for a 91.5% identity read, it will be very close to 91.5% identity). If you find that Badread is too slow, check out [the wiki page on running it in parallel](https://github.com/rrwick/Badread/wiki/Running-in-parallel).
 
-8. Generate quality scores for each base using the [qscore model](#error-model).
+8. Generate quality scores for each base using the [qscore model](#qscore-model).
 
 9. Output the read and quality in FASTQ format.
 
@@ -165,60 +159,55 @@ Here is an overview of how Badread makes each of its reads:
 ### Command line
 
 ```
-usage: badread simulate --reference REFERENCE --quantity QUANTITY [--length LENGTH]
-                        [--identity IDENTITY] [--error_model ERROR_MODEL]
-                        [--qscore_model QSCORE_MODEL] [--seed SEED] [--start_adapter START_ADAPTER]
-                        [--end_adapter END_ADAPTER] [--start_adapter_seq START_ADAPTER_SEQ]
-                        [--end_adapter_seq END_ADAPTER_SEQ] [--junk_reads JUNK_READS]
-                        [--random_reads RANDOM_READS] [--chimeras CHIMERAS] [--glitches GLITCHES]
-                        [--small_plasmid_bias] [-h] [--version]
+Usage: badread simulate [OPTIONS] --reference <REFERENCE> --quantity <QUANTITY>
 
-Generate fake long reads
+Options:
+  -h, --help     Print help
+  -V, --version  Print version
 
 Required arguments:
-  --reference REFERENCE           Reference FASTA file (can be gzipped)
-  --quantity QUANTITY             Either an absolute value (e.g. 250M) or a relative depth (e.g. 25x)
+      --reference <REFERENCE>  Reference FASTA file (can be gzipped)
+      --quantity <QUANTITY>    Either an absolute value (e.g. 250M) or a relative depth (e.g.
+                               25x)
 
 Simulation parameters:
-  Length and identity and error distributions
-
-  --length LENGTH                 Fragment length distribution (mean and stdev, default: 15000,13000)
-  --identity IDENTITY             Sequencing identity distribution (mean,max,stdev for beta
-                                  distribution or mean,stdev for normal qscore distribution, default:
-                                  95,99,2.5)
-  --error_model ERROR_MODEL       Can be "nanopore2018", "nanopore2020", "nanopore2023", "pacbio2016",
-                                  "pacbio2021", "random" or a model filename (default: nanopore2023)
-  --qscore_model QSCORE_MODEL     Can be "nanopore2018", "nanopore2020", "nanopore2023", "pacbio2016",
-                                  "pacbio2021", "random", "ideal" or a model filename (default:
-                                  nanopore2023)
-  --seed SEED                     Random number generator seed for deterministic output (default:
-                                  different output each time)
+      --length <LENGTH>              Fragment length distribution (mean and stdev) [default:
+                                     15000,13000]
+      --identity <IDENTITY>          Identity distribution (mean,max,stdev for beta or
+                                     mean,stdev for normal qscore) [default: 95,99,2.5]
+      --error_model <ERROR_MODEL>    nanopore2018, nanopore2020, nanopore2023, pacbio2016,
+                                     pacbio2021, random or a model filename [default:
+                                     nanopore2023]
+      --qscore_model <QSCORE_MODEL>  nanopore2018, nanopore2020, nanopore2023, pacbio2016,
+                                     pacbio2021, random, ideal or a model filename [default:
+                                     nanopore2023]
+      --seed <SEED>                  Random seed for deterministic output (default: different
+                                     output each time)
 
 Adapters:
-  Controls adapter sequences on the start and end of reads
-
-  --start_adapter START_ADAPTER   Adapter parameters for read starts (rate and amount, default: 90,60)
-  --end_adapter END_ADAPTER       Adapter parameters for read ends (rate and amount, default: 50,20)
-  --start_adapter_seq START_ADAPTER_SEQ
-                                  Adapter sequence for read starts (default:
-                                  AATGTACTTCGTTCAGTTACGTATTGCT)
-  --end_adapter_seq END_ADAPTER_SEQ
-                                  Adapter sequence for read ends (default: GCAATACGTAACTGAACGAAGT)
+      --start_adapter <START_ADAPTER>
+          Adapter parameters for read starts (rate and amount) [default: 90,60]
+      --end_adapter <END_ADAPTER>
+          Adapter parameters for read ends (rate and amount) [default: 50,20]
+      --start_adapter_seq <START_ADAPTER_SEQ>
+          Adapter sequence for read starts, or a length for a random sequence [default:
+          AATGTACTTCGTTCAGTTACGTATTGCT]
+      --end_adapter_seq <END_ADAPTER_SEQ>
+          Adapter sequence for read ends, or a length for a random sequence [default:
+          GCAATACGTAACTGAACGAAGT]
 
 Problems:
-  Ways reads can go wrong
+      --junk_reads <JUNK_READS>      Percentage of reads that will be low-complexity junk
+                                     [default: 1]
+      --random_reads <RANDOM_READS>  Percentage of reads that will be random sequence
+                                     [default: 1]
+      --chimeras <CHIMERAS>          Percentage at which separate fragments join together
+                                     [default: 1]
+      --glitches <GLITCHES>          Read glitch parameters (rate, size and skip) [default:
+                                     10000,25,25]
+      --small_plasmid_bias           Allow the loss of small circular plasmids when fragment
+                                     lengths are too high
 
-  --junk_reads JUNK_READS         This percentage of reads will be low-complexity junk (default: 1)
-  --random_reads RANDOM_READS     This percentage of reads will be random sequence (default: 1)
-  --chimeras CHIMERAS             Percentage at which separate fragments join together (default: 1)
-  --glitches GLITCHES             Read glitch parameters (rate, size and skip, default: 10000,25,25)
-  --small_plasmid_bias            If set, then small circular plasmids are lost when the fragment
-                                  length is too high (default: small plasmids are included regardless
-                                  of fragment length)
-
-Other:
-  -h, --help                      Show this help message and exit
-  --version                       Show program's version number and exit
 ```
 
 
@@ -299,7 +288,7 @@ For more information on how qscore models work, see [this page on the wiki](http
 
 ### Adapters
 
-Adapter sequences are controlled with the `--start_adapter_seq` and `--end_adapter_seq` options. The default adapters are those for the Nanopore ligation adapters. To see what those sequences are and some alternatives, check out the [adapter sequences page on the wiki](https://github.com/rrwick/Badread/wiki/Adapter-sequences). If you supply numbers for the adapter sequences (e.g. `--start_adapter_seq 20`, then Badread will make a random sequence of that length to be the adapter.
+Adapter sequences are controlled with the `--start_adapter_seq` and `--end_adapter_seq` options. The default adapters are those for the Nanopore ligation adapters. To see what those sequences are and some alternatives, check out the [adapter sequences page on the wiki](https://github.com/rrwick/Badread/wiki/Adapter-sequences). If you supply numbers for the adapter sequences (e.g. `--start_adapter_seq 20`), then Badread will make a random sequence of that length to be the adapter.
 
 How much adapter is added to the start/end of a read is controlled by two parameters: rate and amount. These are set using the `--start_adapter` and `--end_adapter` options, with each taking two comma-delimited numbers (rate first and amount second). Rate is the percent chance that the adapter will appear at all. E.g. a start-adapter rate of 90 means that 10% of reads will have no adapter at their start and 90% of reads will have some adapter at their start. Think of it like a Bernoulli distribution.
 
