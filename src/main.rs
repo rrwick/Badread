@@ -1,0 +1,227 @@
+// Badread's command line. Each command checks its settings before loading its inputs.
+
+// Copyright 2018-2026 Ryan Wick (rrwick@gmail.com)
+// https://github.com/rrwick/Badread
+
+// This file is part of Badread. Badread is free software: you can redistribute it and/or modify
+// it under the terms of the GNU General Public License as published by the Free Software Foundation,
+// either version 3 of the License, or (at your option) any later version. Badread is distributed
+// in the hope that it will be useful, but WITHOUT ANY WARRANTY; without even the implied warranty of
+// MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU General Public License for more
+// details. You should have received a copy of the GNU General Public License along with Badread.
+// If not, see <http://www.gnu.org/licenses/>.
+
+#![forbid(unsafe_code)]
+
+use clap::{Args, Parser, crate_version};
+use std::path::PathBuf;
+
+mod alignment;
+mod error_model;
+mod fragment_lengths;
+mod identities;
+mod misc;
+mod qscore_model;
+mod quickhist;
+mod random;
+mod settings;
+mod simulate;
+
+
+#[derive(Parser)]
+#[command(name = "Badread", bin_name = "badread", version = concat!("v", crate_version!()),
+          about, disable_help_subcommand = true, propagate_version = true, rename_all = "snake_case")]
+enum Cli {
+    /// Generate fake long reads
+    #[command(display_name = "Badread", arg_required_else_help = true)]
+    Simulate(SimulateArgs),
+
+    /// Build a Badread error model
+    #[command(display_name = "Badread", arg_required_else_help = true)]
+    ErrorModel(ErrorModelArgs),
+
+    /// Build a Badread qscore model
+    #[command(display_name = "Badread", arg_required_else_help = true)]
+    QscoreModel(QScoreModelArgs),
+}
+
+
+#[derive(Args)]
+#[command(rename_all = "snake_case")]
+struct SimulateArgs {
+    /// Reference FASTA file (can be gzipped)
+    #[arg(long, help_heading = "Required arguments")]
+    reference: PathBuf,
+
+    /// Either an absolute value (e.g. 250M) or a relative depth (e.g. 25x)
+    #[arg(long, help_heading = "Required arguments")]
+    quantity: String,
+
+    /// Fragment length distribution (mean and stdev)
+    #[arg(long, default_value = "15000,13000", help_heading = "Simulation parameters")]
+    length: String,
+
+    /// Identity distribution (mean,max,stdev for beta or mean,stdev for normal qscore)
+    #[arg(long, default_value = "95,99,2.5", help_heading = "Simulation parameters")]
+    identity: String,
+
+    /// nanopore2018, nanopore2020, nanopore2023, pacbio2016, pacbio2021, random or a model filename
+    #[arg(long, default_value = "nanopore2023", help_heading = "Simulation parameters")]
+    error_model: String,
+
+    /// nanopore2018, nanopore2020, nanopore2023, pacbio2016, pacbio2021, random, ideal or a model filename
+    #[arg(long, default_value = "nanopore2023", help_heading = "Simulation parameters")]
+    qscore_model: String,
+
+    /// Random seed for deterministic output (default: different output each time)
+    #[arg(long, help_heading = "Simulation parameters")]
+    seed: Option<u32>,
+
+    /// Adapter parameters for read starts (rate and amount)
+    #[arg(long, default_value = "90,60", help_heading = "Adapters")]
+    start_adapter: String,
+
+    /// Adapter parameters for read ends (rate and amount)
+    #[arg(long, default_value = "50,20", help_heading = "Adapters")]
+    end_adapter: String,
+
+    /// Adapter sequence for read starts, or a length for a random sequence
+    #[arg(long, default_value = "AATGTACTTCGTTCAGTTACGTATTGCT", help_heading = "Adapters")]
+    start_adapter_seq: String,
+
+    /// Adapter sequence for read ends, or a length for a random sequence
+    #[arg(long, default_value = "GCAATACGTAACTGAACGAAGT", help_heading = "Adapters")]
+    end_adapter_seq: String,
+
+    /// Percentage of reads that will be low-complexity junk
+    #[arg(long, default_value_t = 1.0, help_heading = "Problems")]
+    junk_reads: f64,
+
+    /// Percentage of reads that will be random sequence
+    #[arg(long, default_value_t = 1.0, help_heading = "Problems")]
+    random_reads: f64,
+
+    /// Percentage at which separate fragments join together
+    #[arg(long, default_value_t = 1.0, help_heading = "Problems")]
+    chimeras: f64,
+
+    /// Read glitch parameters (rate, size and skip)
+    #[arg(long, default_value = "10000,25,25", help_heading = "Problems")]
+    glitches: String,
+
+    /// Allow the loss of small circular plasmids when fragment lengths are too high
+    #[arg(long, help_heading = "Problems")]
+    small_plasmid_bias: bool,
+}
+
+
+#[derive(Args)]
+struct ModelInputs {
+    /// Reference FASTA file
+    #[arg(long, help_heading = "Required arguments")]
+    reference: PathBuf,
+
+    /// FASTQ of real reads
+    #[arg(long, help_heading = "Required arguments")]
+    reads: PathBuf,
+
+    /// PAF alignment of reads to the reference
+    #[arg(long, help_heading = "Required arguments")]
+    alignment: PathBuf,
+
+    /// Only use this many alignments when generating the model (default: all)
+    #[arg(long = "max_alignments")]
+    max_alignments: Option<usize>,
+}
+
+
+#[derive(Args)]
+#[command(rename_all = "snake_case")]
+struct ErrorModelArgs {
+    #[command(flatten)]
+    inputs: ModelInputs,
+
+    /// Error model k-mer size
+    #[arg(long, default_value_t = 7)]
+    k_size: usize,
+
+    /// Save up to this many alternatives for each k-mer
+    #[arg(long, default_value_t = 25)]
+    max_alt: usize,
+}
+
+
+#[derive(Args)]
+#[command(rename_all = "snake_case")]
+struct QScoreModelArgs {
+    #[command(flatten)]
+    inputs: ModelInputs,
+
+    /// Qscore model k-mer size (must be odd)
+    #[arg(long, default_value_t = 9)]
+    k_size: usize,
+
+    /// Collapse longer deletion runs to this length
+    #[arg(long, default_value_t = 6)]
+    max_del: usize,
+
+    /// Exclude CIGARs with fewer occurrences
+    #[arg(long, default_value_t = 100)]
+    min_occur: usize,
+
+    /// Limit the model to this many CIGARs
+    #[arg(long, default_value_t = 10000)]
+    max_output: usize,
+}
+
+
+fn main() {
+    if std::env::args_os().len() == 1 {
+        use clap::CommandFactory;
+        eprint!("{}", Cli::command().render_help());
+        std::process::exit(1);
+    }
+    match Cli::parse() {
+        Cli::Simulate(args)    => simulate::simulate(args),
+        Cli::ErrorModel(args)  => error_model::error_model(args),
+        Cli::QscoreModel(args) => qscore_model::qscore_model(args),
+    }
+}
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_simulation_defaults() {
+        let args = ["badread", "simulate", "--reference", "file", "--quantity", "1x"];
+        let Cli::Simulate(sim) = Cli::try_parse_from(args).unwrap() else { panic!() };
+        assert_eq!(sim.identity, "95,99,2.5");
+        assert_eq!(sim.length, "15000,13000");
+        assert_eq!(sim.error_model, "nanopore2023");
+        assert_eq!(sim.qscore_model, "nanopore2023");
+        assert_eq!(sim.seed, None);
+        assert!(!sim.small_plasmid_bias);
+
+        let repeated_seed = args.into_iter().chain(["--seed", "1", "--seed", "2"]);
+        let abbreviated = ["badread", "simulate", "--ref", "a", "--quantity", "1x"];
+        assert!(Cli::try_parse_from(repeated_seed).is_err());
+        assert!(Cli::try_parse_from(abbreviated).is_err());
+        assert!(Cli::try_parse_from(["badread", "plot"]).is_err());
+    }
+
+    #[test]
+    fn test_model_defaults() {
+        let inputs = ["--reference", "a", "--reads", "b", "--alignment", "c"];
+        let args = ["badread", "error_model"].into_iter().chain(inputs);
+        let Cli::ErrorModel(error) = Cli::try_parse_from(args).unwrap() else { panic!() };
+        assert_eq!((error.k_size, error.max_alt), (7, 25));
+
+        let args = ["badread", "qscore_model"].into_iter().chain(inputs);
+        let Cli::QscoreModel(qscore) = Cli::try_parse_from(args).unwrap() else { panic!() };
+        assert_eq!((qscore.k_size, qscore.max_del, qscore.min_occur, qscore.max_output),
+                   (9, 6, 100, 10000));
+        assert_eq!(qscore.inputs.max_alignments, None);
+    }
+}

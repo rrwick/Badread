@@ -1,0 +1,653 @@
+// The simulate command, from fragment selection to FASTQ output.
+
+// Copyright 2018-2026 Ryan Wick (rrwick@gmail.com)
+// https://github.com/rrwick/Badread
+
+// This file is part of Badread. Badread is free software: you can redistribute it and/or modify
+// it under the terms of the GNU General Public License as published by the Free Software Foundation,
+// either version 3 of the License, or (at your option) any later version. Badread is distributed
+// in the hope that it will be useful, but WITHOUT ANY WARRANTY; without even the implied warranty of
+// MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU General Public License for more
+// details. You should have received a copy of the GNU General Public License along with Badread.
+// If not, see <http://www.gnu.org/licenses/>.
+
+use std::borrow::Cow;
+use std::io::{self, Write};
+use std::path::Path;
+
+use crate::SimulateArgs;
+use crate::alignment::{align, identity_from_cigar};
+use crate::error_model::{ErrorModel, add_one_random_change};
+use crate::fragment_lengths::FragmentLengths;
+use crate::identities::Identities;
+use crate::misc::{ModelKind, Reference, float_to_str, get_random_sequence, load_fasta, only_acgt,
+                  parameters, quit_with_error, reverse_complement, with_commas};
+use crate::qscore_model::{QScoreModel, get_qscores};
+use crate::random::{Random, Weights};
+use crate::settings::{ALIGNMENT_INTERVAL, ALIGNMENT_SIZE, CHIMERA_END_ADAPTER_CHANCE,
+                      CHIMERA_START_ADAPTER_CHANCE};
+
+
+pub fn simulate(args: SimulateArgs) {
+    check_settings(&args);
+    let lengths = FragmentLengths::new(&args.length);
+    let identities = Identities::new(&args.identity);
+    let glitches = parameters(&args.glitches, "glitches", 3);
+    if glitches.iter().take(3).any(|&x| x < 0.0) {
+        quit_with_error("--glitches must contain non-negative values");
+    }
+    let mut start = Adapter::new(&args.start_adapter, &args.start_adapter_seq, "start");
+    let mut end = Adapter::new(&args.end_adapter, &args.end_adapter_seq, "end");
+
+    eprintln!("\nBadread v{}\nlong read simulation", env!("CARGO_PKG_VERSION"));
+    let seed = args.seed.unwrap_or_else(|| {
+        getrandom::u32().unwrap_or_else(|e| {
+            quit_with_error(&format!("could not get a random seed: {e}"))
+        })
+    });
+    let mut rng = Random::new(seed);
+
+    // Keep the reverse strands and sampling weights in the same order as the FASTA records.
+    let mut refs = load_reference(&args.reference);
+    let reverse_refs: Vec<_> = refs.values().map(|c| reverse_complement(&c.sequence)).collect();
+
+    lengths.print_summary();
+    adjust_depths(&mut refs, &lengths, args.small_plasmid_bias, &mut rng);
+    identities.print_summary();
+    let error_model = ErrorModel::new(&args.error_model);
+    let qscore_model = QScoreModel::new(&args.qscore_model);
+    let contig_weights = get_ref_contig_weights(&refs);
+
+    print_glitch_summary(glitches[0], glitches[1], glitches[2]);
+    start.build_sequence(&mut rng);
+    end.build_sequence(&mut rng);
+    start.print_summary("Start");
+    end.print_summary("End");
+
+    eprintln!("\nOther problems:");
+    eprintln!("  chimera join rate: {}%", args.chimeras);
+    eprintln!("  junk read rate:    {}%", args.junk_reads);
+    eprintln!("  random read rate:  {}%", args.random_reads);
+
+    let ref_size = refs.values().map(|c| c.sequence.len()).sum();
+    let target = get_target_size(ref_size, &args.quantity);
+    eprintln!("\nTarget read set size: {} bp\n", with_commas(target));
+    if target == 0 {
+        quit_with_error("target read set size is zero");
+    }
+
+    let fragments = FragmentGenerator {
+        refs,
+        reverse_refs,
+        contig_weights,
+        lengths,
+        start,
+        end,
+        junk_rate: args.junk_reads / 100.0,
+        random_rate: args.random_reads / 100.0,
+        chimera_rate: args.chimeras / 100.0,
+        glitches: [glitches[0], glitches[1], glitches[2]],
+    };
+
+    let mut stdout = io::stdout().lock();
+    let (mut count, mut total) = (0, 0);
+    eprint!("{}", progress_message(count, total, target));
+    while total < target {
+        let (fragment, info) = fragments.build_fragment(&mut rng);
+        let target_identity = identities.get_identity(&mut rng);
+        let read = sequence_fragment(&fragment, target_identity, &error_model, &qscore_model,
+                                     &mut rng);
+        if read.sequence.is_empty() {
+            continue;
+        }
+        read.write_fastq(&mut stdout, rng.read_id(), &info, fragment.len());
+        total += read.sequence.len();
+        count += 1;
+        eprint!("{}", progress_message(count, total, target));
+    }
+    eprintln!("\n");
+}
+
+
+fn read_name(bits: u128) -> String {
+    // uuid.UUID(int=...) leaves all 128 bits untouched.
+    let hex = format!("{bits:032x}");
+    format!("{}-{}-{}-{}-{}", &hex[..8], &hex[8..12], &hex[12..16], &hex[16..20], &hex[20..])
+}
+
+
+struct FragmentGenerator {
+    refs: Reference,
+    reverse_refs: Vec<Vec<u8>>,
+    contig_weights: Weights,
+    lengths: FragmentLengths,
+    start: Adapter,
+    end: Adapter,
+    junk_rate: f64,
+    random_rate: f64,
+    chimera_rate: f64,
+    glitches: [f64; 3],
+}
+
+impl FragmentGenerator {
+    fn build_fragment(&self, rng: &mut Random) -> (Vec<u8>, String) {
+        let start_len = self.start.fragment_length(rng);
+        let mut fragment = self.start.sequence[self.start.sequence.len() - start_len..].to_vec();
+        let (seq, mut info) = self.get_fragment(rng);
+        fragment.extend_from_slice(&seq);
+
+        while rng.uniform() < self.chimera_rate {
+            // Chimera junctions use complete adapters, independently of the
+            // rates and amounts used for the two ends of the read.
+            if rng.uniform() < CHIMERA_END_ADAPTER_CHANCE {
+                fragment.extend_from_slice(&self.end.sequence);
+            }
+            if rng.uniform() < CHIMERA_START_ADAPTER_CHANCE {
+                fragment.extend_from_slice(&self.start.sequence);
+            }
+            let (seq, next_info) = self.get_fragment(rng);
+            fragment.extend_from_slice(&seq);
+            info.push_str(" chimera ");
+            info.push_str(&next_info);
+        }
+        let end_len = self.end.fragment_length(rng);
+        fragment.extend_from_slice(&self.end.sequence[..end_len]);
+        (add_glitches(fragment, self.glitches, rng), info)
+    }
+
+    fn get_fragment(&self, rng: &mut Random) -> (Vec<u8>, String) {
+        let length = self.lengths.get_fragment_length(rng);
+        let draw = rng.uniform();
+        if draw < self.junk_rate {
+            let repeat_len = rng.index(5) + 1;
+            let repeat = get_random_sequence(repeat_len, rng);
+            let seq = repeat.into_iter().cycle().take(length).collect();
+            return (seq, "junk_seq".to_owned());
+        }
+        if draw < self.junk_rate + self.random_rate {
+            return (get_random_sequence(length, rng), "random_seq".to_owned());
+        }
+
+        // Retry the contig and strand, keeping the original fragment length.
+        for _ in 0..1000 {
+            if let Some(fragment) = self.get_real_fragment(length, rng) {
+                return fragment;
+            }
+        }
+        quit_with_error("failed to generate any sequence fragments - \
+                         are your read lengths incompatible with your reference contig lengths?")
+    }
+
+    fn get_real_fragment(&self, length: usize, rng: &mut Random) -> Option<(Vec<u8>, String)> {
+        let index = if self.refs.len() == 1 {
+            0
+        } else {
+            rng.weighted_index(&self.contig_weights)
+        };
+        let (name, contig) = self.refs.get_index(index).unwrap();
+        let forward = &contig.sequence;
+        let reverse = &self.reverse_refs[index];
+        let (seq, opposite, strand, hairpin) = if rng.uniform() < 0.5 {
+            (forward, reverse, '+', contig.hairpin_right)
+        } else {
+            (reverse, forward, '-', contig.hairpin_left)
+        };
+
+        let n = seq.len();
+        if length >= n && !contig.circular && !hairpin {
+            return Some((seq.clone(), format!("{name},{strand}strand,0-{n}")));
+        }
+        if length > n && contig.circular {
+            return None;
+        }
+
+        let start = rng.index(n);
+        let end = start + length;
+        let mut fragment = seq[start..end.min(n)].to_vec();
+        let info = if contig.circular {
+            if end > n {
+                fragment.extend_from_slice(&seq[..end - n]);
+            }
+            format!("{name},{strand}strand,{start}-{end}")
+        } else if end > n && hairpin {
+            let extra = (end - n).min(n - start);
+            fragment.extend_from_slice(&opposite[..extra]);
+            format!("{name},{strand}strand,{start}-{n} (hairpin) 0-{extra}")
+        } else {
+            format!("{name},{strand}strand,{start}-{}", end.min(n))
+        };
+        Some((fragment, info))
+    }
+}
+
+
+fn add_glitches(fragment: Vec<u8>, [rate, size, skip]: [f64; 3], rng: &mut Random) -> Vec<u8> {
+    if rate == 0.0 {
+        return fragment;
+    }
+    let mut result = Vec::with_capacity(fragment.len());
+    let mut i = 0;
+    while i < fragment.len() {
+        let distance = rng.geometric(1.0 / rate.max(1.0));
+        let end = i.saturating_add(distance).min(fragment.len());
+        result.extend_from_slice(&fragment[i..end]);
+        i = end;
+        if i == fragment.len() {
+            break;
+        }
+        if size > 0.0 {
+            let length = rng.geometric(1.0 / size.max(1.0));
+            result.extend(get_random_sequence(length, rng));
+        }
+        if skip > 0.0 {
+            i = i.saturating_add(rng.geometric(1.0 / skip.max(1.0)));
+        }
+    }
+    result
+}
+
+
+struct SimulatedRead {
+    sequence: Vec<u8>,
+    qualities: Vec<u8>,
+    identity: f64,
+}
+
+impl SimulatedRead {
+    fn write_fastq(&self, out: &mut impl Write, id: u128, info: &str, fragment_len: usize) {
+        let name = read_name(id);
+        let header = format!("@{name} {info} length={} error-free_length={fragment_len} \
+                              read_identity={:.3}%\n",
+                             self.sequence.len(), self.identity * 100.0);
+        for part in [header.as_bytes(), &self.sequence, b"\n+\n", &self.qualities, b"\n"] {
+            out.write_all(part)
+               .unwrap_or_else(|e| quit_with_error(&format!("could not write FASTQ: {e}")));
+        }
+    }
+}
+
+
+/// Add errors to the fragment until its estimated identity reaches the target, then assign
+/// quality scores to the resulting read.
+fn sequence_fragment(fragment: &[u8], target_identity: f64, error_model: &ErrorModel,
+                     qscore_model: &QScoreModel, rng: &mut Random) -> SimulatedRead {
+    // Buffer both ends so that the first and last bases can also receive errors.
+    let k = error_model.kmer_size;
+    let mut padded = get_random_sequence(k, rng);
+    padded.extend_from_slice(fragment);
+    padded.extend(get_random_sequence(k, rng));
+    let n = padded.len();
+
+    // Each original position holds zero, one or several bases. Only allocate
+    // new storage for positions that change, keeping indices fixed throughout.
+    let mut bases: Vec<_> = padded.chunks(1).map(Cow::Borrowed).collect();
+    let mut errors = 0.0;
+    let mut changes = 0;
+    let estimated_errors_needed = n as f64 * (1.0 - target_identity);
+    for _ in 0..100 * n {
+        if estimated_errors_needed < 0.5 || changes as f64 > 0.9 * n as f64 {
+            break;
+        }
+        let estimated_identity = 1.0 - errors / n as f64;
+        if estimated_identity <= target_identity {
+            break;
+        }
+
+        // The final possible start is n - 1 - k, inclusive.
+        let i = rng.index(n - k);
+        let kmer = &padded[i..i + k];
+        let random_change;
+        let alternative = match error_model.choose(kmer, rng) {
+            Some(alt) => alt,
+            None => {
+                random_change = add_one_random_change(kmer, rng);
+                &random_change
+            }
+        };
+        if alternative.sequence == kmer {
+            continue;
+        }
+        for j in 0..k {
+            let old = &kmer[j..j + 1];
+            let new = alternative.base(j);
+            if new == old || bases[i + j].as_ref() != old {
+                continue;
+            }
+            bases[i + j] = Cow::Owned(new.to_vec());
+            changes += 1;
+            let new_errors = if new.len() < 2 { 1 } else { new.len() - 1 };
+            errors += new_errors as f64 * estimated_identity.powf(1.5);
+
+            // Recalibrate inside the k-mer loop, even halfway through an edit.
+            if changes % ALIGNMENT_INTERVAL == 0 {
+                errors = recalibrate_errors(&padded, &bases, errors, rng);
+            }
+        }
+    }
+
+    // Score the padded read before trimming. An edit can change the length of either end.
+    let start_trim: usize = bases[..k].iter().map(|s| s.len()).sum();
+    let end_trim: usize = bases[n - k..].iter().map(|s| s.len()).sum();
+    let seq = bases.concat();
+    let (qualities, identity) = get_qscores(&seq, &padded, qscore_model, rng);
+    let end = seq.len() - end_trim;
+    SimulatedRead {
+        sequence: seq[start_trim..end].to_vec(),
+        qualities: qualities[start_trim..end].to_vec(),
+        identity,
+    }
+}
+
+
+/// Use an alignment of the whole fragment or a randomly chosen section to update the error count.
+fn recalibrate_errors(fragment: &[u8], bases: &[Cow<'_, [u8]>], errors: f64,
+                      rng: &mut Random) -> f64 {
+    // The original sequence is the query here. Qscore generation reverses
+    // these arguments, which can select a different path on tied alignments.
+    let n = fragment.len();
+    if n <= ALIGNMENT_SIZE {
+        let cigar = align(fragment, &bases.concat());
+        return (1.0 - identity_from_cigar(&cigar)) * n as f64;
+    }
+    let start = rng.index(n - ALIGNMENT_SIZE + 1);
+    let end = start + ALIGNMENT_SIZE;
+    let cigar = align(&fragment[start..end], &bases[start..end].concat());
+    let estimate = (1.0 - identity_from_cigar(&cigar)) * n as f64;
+    let weight = ALIGNMENT_SIZE as f64 / n as f64;
+    estimate * weight + errors * (1.0 - weight)
+}
+
+
+fn check_settings(args: &SimulateArgs) {
+    if !args.reference.is_file() {
+        quit_with_error(&format!("{} is not a file", args.reference.display()));
+    }
+    ModelKind::Error.check(&args.error_model);
+    ModelKind::Qscore.check(&args.qscore_model);
+    if args.chimeras > 50.0 {
+        quit_with_error("--chimeras cannot be greater than 50");
+    }
+    if args.junk_reads > 100.0 {
+        quit_with_error("--junk_reads cannot be greater than 100");
+    }
+    if args.random_reads > 100.0 {
+        quit_with_error("--random_reads cannot be greater than 100");
+    }
+    if args.junk_reads + args.random_reads > 100.0 {
+        quit_with_error("--junk_reads and --random_reads cannot sum to more than 100");
+    }
+}
+
+
+fn load_reference(path: &Path) -> Reference {
+    eprintln!("\nLoading reference from {}", path.display());
+    let refs = load_fasta(path);
+    let plural = if refs.len() == 1 { "" } else { "s" };
+    eprintln!("  {} contig{plural}:", with_commas(refs.len()));
+    let mut total = 0;
+    for (name, contig) in &refs {
+        let len = contig.sequence.len();
+        if len == 0 {
+            quit_with_error(&format!("empty reference contig {name}"));
+        }
+        let topology = if contig.circular { "circular" } else { "linear" };
+        eprintln!("    {name}: {} bp, {topology}, {:.2}x depth", with_commas(len), contig.depth);
+        total += len;
+    }
+    if refs.len() > 1 {
+        eprintln!("  total size: {} bp", with_commas(total));
+    }
+    refs
+}
+
+
+/// Compensate for fragments that are too long for their contig. Linear contigs can give
+/// shorter fragments, while circular contigs reject these fragments altogether.
+fn adjust_depths(refs: &mut Reference, lengths: &FragmentLengths, small_plasmid_bias: bool,
+                 rng: &mut Random) {
+    // Draw the same 100,000 lengths as v0.4.2, even when no contig needs adjusting.
+    let samples: Vec<_> = (0..100_000).map(|_| lengths.get_fragment_length(rng)).collect();
+    let total: u128 = samples.iter().map(|&x| x as u128).sum();
+    for contig in refs.values_mut() {
+        let len = contig.sequence.len();
+        let passing: u128 = if contig.circular {
+            if small_plasmid_bias {
+                continue;
+            }
+            samples.iter().filter(|&&x| x <= len).map(|&x| x as u128).sum()
+        } else {
+            samples.iter().map(|&x| x.min(len) as u128).sum()
+        };
+        if passing == 0 {
+            quit_with_error("fragment length distribution incompatible with reference lengths - \
+                             try running with --small_plasmid_bias to avoid this error");
+        }
+        contig.depth *= total as f64 / passing as f64;
+    }
+}
+
+
+fn get_ref_contig_weights(refs: &Reference) -> Weights {
+    // Badread always selects a lone contig, even if its declared depth is zero.
+    if refs.len() == 1 {
+        return Weights::new(&[1.0]);
+    }
+    let weights: Vec<_> = refs.values().map(|c| c.depth * c.sequence.len() as f64).collect();
+    let total: f64 = weights.iter().sum();
+    if total <= 0.0 || !total.is_finite() {
+        quit_with_error("total weighted reference length must be positive and finite");
+    }
+    Weights::new(&weights)
+}
+
+
+fn get_target_size(ref_size: usize, quantity: &str) -> usize {
+    if let Ok(n) = quantity.trim().parse() {
+        return n;
+    }
+    let invalid = || -> ! {
+        quit_with_error("could not parse quantity\n--quantity must be either an absolute \
+                         value (e.g. 250M) or a relative depth (e.g. 25x)")
+    };
+    let mut chars = quantity.chars();
+    let factor = match chars.next_back() {
+        Some('x' | 'X') => ref_size,
+        Some('k' | 'K') => 1_000,
+        Some('m' | 'M') => 1_000_000,
+        Some('g' | 'G') => 1_000_000_000,
+        _               => invalid(),
+    };
+    let value = chars.as_str().trim().parse::<f64>().ok();
+    let Some(value) = value.filter(|v| v.is_finite() && *v >= 0.0) else { invalid() };
+    (value * factor as f64).round_ties_even() as usize
+}
+
+
+struct Adapter {
+    rate: f64,
+    amount: f64,
+    sequence: Vec<u8>,
+    random_length: Option<usize>,
+}
+
+impl Adapter {
+    fn new(settings: &str, sequence: &str, which: &str) -> Self {
+        let values = parameters(settings, &format!("{which}_adapter"), 2);
+        if values.len() != 2 {
+            quit_with_error("adapter parameters must be two comma-separated values between 0 and 1");
+        }
+        let random_length = sequence.parse().ok();
+        let sequence = sequence.to_ascii_uppercase().into_bytes();
+        if random_length.is_none() && !only_acgt(&sequence) {
+            quit_with_error(&format!("--{which}_adapter_seq must be a DNA sequence or a number"));
+        }
+        Self {
+            rate: values[0] / 100.0,
+            amount: values[1] / 100.0,
+            sequence,
+            random_length,
+        }
+    }
+
+    fn build_sequence(&mut self, rng: &mut Random) {
+        if let Some(length) = self.random_length {
+            self.sequence = get_random_sequence(length, rng);
+        }
+    }
+
+    fn fragment_length(&self, rng: &mut Random) -> usize {
+        if self.sequence.is_empty() || self.rate == 0.0 || self.amount == 0.0 {
+            return 0;
+        }
+        if !(0.0..=1.0).contains(&self.rate) {
+            quit_with_error("adapter rate must be between 0 and 100");
+        }
+        if rng.uniform() >= self.rate {
+            return 0;
+        }
+        if self.amount == 1.0 {
+            return self.sequence.len();
+        }
+        if !(0.0..1.0).contains(&self.amount) {
+            quit_with_error("adapter amount must be between 0 and 100");
+        }
+        let a = 2.0 * self.amount;
+        (self.sequence.len() as f64 * rng.beta(a, 2.0 - a)) as usize
+    }
+
+    fn print_summary(&self, which: &str) {
+        if self.sequence.is_empty() || self.rate <= 0.0 || self.amount <= 0.0 {
+            eprintln!("\n{which} adapter: none");
+            return;
+        }
+        let note = if self.random_length.is_some() { " (randomly generated)" } else { "" };
+        eprintln!("\n{which} adapter:");
+        eprintln!("  seq: {}{note}", String::from_utf8_lossy(&self.sequence));
+        eprintln!("  rate:   {:.1}%", self.rate * 100.0);
+        eprintln!("  amount: {:.1}%", self.amount * 100.0);
+    }
+}
+
+
+fn print_glitch_summary(rate: f64, size: f64, skip: f64) {
+    if rate == 0.0 {
+        eprintln!("\nReads will have no glitches");
+    } else {
+        eprintln!("\nRead glitches:");
+        eprintln!("  rate (mean distance between glitches) = {:>5}", float_to_str(rate));
+        eprintln!("  size (mean length of random sequence) = {:>5}", float_to_str(size));
+        eprintln!("  skip (mean sequence lost per glitch)  = {:>5}", float_to_str(skip));
+    }
+}
+
+
+// Keep the progress line the same width when switching from one read to two.
+fn progress_message(count: usize, bp: usize, target: usize) -> String {
+    let plural = if count == 1 { " " } else { "s" };
+    let percent = ((1000.0 * bp as f64 / target as f64).trunc() / 10.0).min(100.0);
+    format!("\rSimulating: {} read{plural}  {} bp  {percent:.1}%", with_commas(count),
+            with_commas(bp))
+}
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_target_sizes() {
+        let cases = [("10", 10), ("0.5x", 5), ("0.25X", 2), ("0.35X", 4),
+                     ("1.25K", 1250), ("10.01m", 10010000), ("3.1g", 3100000000)];
+        for (quantity, expected) in cases {
+            assert_eq!(get_target_size(10, quantity), expected);
+        }
+    }
+
+    #[test]
+    #[should_panic(expected = "could not parse quantity")]
+    fn test_invalid_quantity() {
+        get_target_size(10, "2T");
+    }
+
+    #[test]
+    fn test_seeded_fastq_record() {
+        // v0.4.2 scores the padded sequence, then trims it and draws the UUID.
+        let mut rng = Random::new(42);
+        let fragment = b"ACGTGTTACGAGATCGTACGGTCGAATTCCGT";
+        let read = sequence_fragment(fragment, 0.72, &ErrorModel::new("random"),
+                                     &QScoreModel::new("ideal"), &mut rng);
+        let mut output = Vec::new();
+        read.write_fastq(&mut output, rng.read_id(), "random_seq", fragment.len());
+        assert_eq!(output, b"@1c11f735-dc71-3d96-0c0f-d195c17af08a random_seq length=30 \
+                             error-free_length=32 read_identity=70.270%\n\
+                             AGGGTACGACTCGCTCGGTTCGAGATCCGT\n+\n\
+                             %#&('%-2%$(.%$''+/(#%*'#'&'-?*\n");
+    }
+
+    #[test]
+    fn test_trimmed_empty_read() {
+        let mut rng = Random::new(2);
+        let read = sequence_fragment(b"T", 0.55, &ErrorModel::new("random"),
+                                     &QScoreModel::new("ideal"), &mut rng);
+        assert!(read.sequence.is_empty() && read.qualities.is_empty());
+        assert_eq!(read_name(rng.read_id()), "cdbd47d3-64be-8049-a372-db8f6e405d93");
+    }
+
+    #[test]
+    fn test_seeded_glitches() {
+        let mut rng = Random::new(27);
+        let seq = add_glitches(b"ACGT".repeat(7), [5.0, 3.0, 2.0], &mut rng);
+        assert_eq!(seq, b"ACGTGGCACGTACGTACGAGCGTACGT");
+    }
+
+    #[test]
+    fn test_single_contig_ignores_depth() {
+        let mut refs = load_fasta(Path::new("test/test_alignment_ref.fasta"));
+        refs[0].depth = 0.0;
+        let weights = get_ref_contig_weights(&refs);
+        assert_eq!(Random::new(42).weighted_index(&weights), 0);
+    }
+
+    #[test]
+    fn test_seeded_adapters() {
+        let mut rng = Random::new(27);
+        let mut start = Adapter::new("90,60", "22", "start");
+        let mut end = Adapter::new("50,20", "15", "end");
+        start.build_sequence(&mut rng);
+        end.build_sequence(&mut rng);
+        assert_eq!(start.sequence, b"TGGCAAGGGGTCCCTAATTATG");
+        assert_eq!(end.sequence, b"ATGCGCCATGAACTC");
+    }
+
+    #[test]
+    fn test_weighted_contig_order() {
+        let refs = load_fasta(Path::new("test/test_ref_2.fasta"));
+        let weights = get_ref_contig_weights(&refs);
+        let mut rng = Random::new(42);
+        let names: Vec<_> = (0..16).map(|_| {
+            refs.get_index(rng.weighted_index(&weights)).unwrap().0.as_str()
+        }).collect();
+        assert_eq!(names.concat(), "BAAABBBABAABAABB");
+    }
+
+    #[test]
+    fn test_depth_adjustment_and_draw_order() {
+        let lengths = FragmentLengths::new("160,130");
+        for bias in [false, true] {
+            let mut rng = Random::new(52);
+            let mut refs = load_fasta(Path::new("test/test_ref_5.fasta"));
+            adjust_depths(&mut refs, &lengths, bias, &mut rng);
+            assert_eq!(refs["G"].depth, 1.0);
+            assert_eq!(refs["H"].depth, if bias { 100.0 } else { 2991.0405733553757 });
+            assert_eq!(lengths.get_fragment_length(&mut rng), 411);
+            let identity = Identities::new("95,99,2.5").get_identity(&mut rng);
+            assert!((identity - 0.9729149648746731).abs() < 1e-14);
+        }
+    }
+
+    #[test]
+    fn test_progress() {
+        assert_eq!(progress_message(1, 350, 1200), "\rSimulating: 1 read   350 bp  29.1%");
+        assert_eq!(progress_message(5, 1528, 1200), "\rSimulating: 5 reads  1,528 bp  100.0%");
+    }
+}

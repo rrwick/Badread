@@ -1,0 +1,20 @@
+[package]
+name = "badread"
+version = "0.5.0"
+authors = ["Ryan Wick <rrwick@gmail.com>"]
+description = "A long read simulator that can imitate many types of read problems"
+repository = "https://github.com/rrwick/Badread"
+edition = "2024"
+license = "GPL-3.0-or-later"
+publish = false
+
+[dependencies]
+clap = { version = "4.5", features = ["derive", "cargo", "wrap_help"] }
+flate2 = "1"
+getrandom = "0.3"
+indexmap = "2"
+statrs = { version = "0.18", default-features = false }
+terminal_size = "0.4"
+
+[dev-dependencies]
+sha2 = "0.10"

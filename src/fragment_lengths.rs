@@ -1,0 +1,118 @@
+// Fragment lengths are either constant or gamma distributed.
+
+// Copyright 2018-2026 Ryan Wick (rrwick@gmail.com)
+// https://github.com/rrwick/Badread
+
+// This file is part of Badread. Badread is free software: you can redistribute it and/or modify
+// it under the terms of the GNU General Public License as published by the Free Software Foundation,
+// either version 3 of the License, or (at your option) any later version. Badread is distributed
+// in the hope that it will be useful, but WITHOUT ANY WARRANTY; without even the implied warranty of
+// MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU General Public License for more
+// details. You should have received a copy of the GNU General Public License along with Badread.
+// If not, see <http://www.gnu.org/licenses/>.
+
+use statrs::function::gamma::gamma_lr;
+
+use crate::misc::{float_to_str, parameters, print_in_two_columns, quit_with_error, scientific};
+use crate::quickhist::quickhist_gamma;
+use crate::random::Random;
+use crate::settings::MIN_MEAN_READ_LENGTH;
+
+
+pub struct FragmentLengths {
+    mean: f64,
+    stdev: f64,
+    shape: f64,
+    scale: f64,
+}
+
+impl FragmentLengths {
+    pub fn new(text: &str) -> Self {
+        let values = parameters(text, "length", 2);
+        let (mean, stdev) = (values[0], values[1]);
+        if mean <= MIN_MEAN_READ_LENGTH {
+            quit_with_error(&format!("mean read length must be at least {MIN_MEAN_READ_LENGTH}"));
+        }
+        if stdev < 0.0 {
+            quit_with_error("read length stdev cannot be negative");
+        }
+
+        let variance = stdev.powi(2);
+        let shape = if stdev == 0.0 { 0.0 } else { mean.powi(2) / variance };
+        let scale = variance / mean;
+        if stdev > 0.0 && (!shape.is_finite() || shape <= 0.0 ||
+                           scale <= 0.0 || !scale.is_finite()) {
+            quit_with_error("invalid gamma parameters for fragment length distribution");
+        }
+        Self { mean, stdev, shape, scale }
+    }
+
+    pub fn print_summary(&self) {
+        if self.stdev == 0.0 {
+            eprintln!("\nUsing a constant fragment length of {:?} bp", self.mean);
+            return;
+        }
+        let rate = self.mean / self.stdev.powi(2);
+        let n50 = find_n50(self.shape, rate);
+        eprintln!("\nGenerating fragment lengths from a gamma distribution:");
+        let left = [format!("  mean  = {:>6} bp", float_to_str(self.mean)),
+                    format!("  stdev = {:>6} bp", float_to_str(self.stdev)),
+                    format!("  N50   = {n50:>6} bp")];
+        let right = ["parameters:".to_owned(),
+                     format!("  k (shape)     = {}", scientific(self.shape)),
+                     format!("  theta (scale) = {}", scientific(self.scale))];
+        print_in_two_columns(left, right);
+        quickhist_gamma(self.shape, rate, n50);
+    }
+
+    pub fn get_fragment_length(&self, rng: &mut Random) -> usize {
+        let length = if self.stdev == 0.0 {
+            self.mean
+        } else {
+            rng.gamma(self.shape, self.scale)
+        };
+        (length.round_ties_even() as usize).max(1)
+    }
+}
+
+
+/// The length-weighted distribution is gamma with shape increased by one.
+/// Use the same binary search and stopping tolerance as fragment_lengths.py.
+fn find_n50(shape: f64, rate: f64) -> usize {
+    let below = |x: f64| gamma_lr(shape + 1.0, x * rate) < 0.5;
+    let (mut low, mut high) = (0.0, 1.0);
+    while below(high) {
+        low = high;
+        high *= 2.0;
+    }
+    loop {
+        let mid = (low + high) / 2.0;
+        if high - low < 0.01 || mid == low || mid == high {
+            return mid.round_ties_even() as usize;
+        }
+        if below(mid) {
+            low = mid;
+        } else {
+            high = mid;
+        }
+    }
+}
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_constant_does_not_consume_draws() {
+        let mut rng = Random::new(7);
+        assert_eq!(FragmentLengths::new("1000.5,0").get_fragment_length(&mut rng), 1000);
+        assert_eq!(rng.normal(0.0, 1.0), Random::new(7).normal(0.0, 1.0));
+    }
+
+    #[test]
+    fn test_n50() {
+        assert_eq!(find_n50(2.25, 3000.0 / 4000000.0), 3898);
+        assert_eq!(find_n50(300.0_f64.powi(2) / 180.0_f64.powi(2), 300.0 / 32400.0), 373);
+    }
+}
