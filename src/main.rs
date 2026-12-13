@@ -51,19 +51,19 @@ enum Cli {
 #[command(rename_all = "snake_case")]
 struct SimulateArgs {
     /// Reference FASTA file (can be gzipped)
-    #[arg(long, help_heading = "Required arguments")]
+    #[arg(short, long, help_heading = "Required arguments")]
     reference: PathBuf,
 
     /// Either an absolute value (e.g. 250M) or a relative depth (e.g. 25x)
-    #[arg(long, help_heading = "Required arguments")]
+    #[arg(short, long, help_heading = "Required arguments")]
     quantity: String,
 
     /// Fragment length distribution (mean and stdev)
-    #[arg(long, default_value = "15000,13000", help_heading = "Simulation parameters")]
+    #[arg(short, long, default_value = "15000,13000", help_heading = "Simulation parameters")]
     length: String,
 
     /// Identity distribution (mean,max,stdev for beta or mean,stdev for normal qscore)
-    #[arg(long, default_value = "95,99,2.5", help_heading = "Simulation parameters")]
+    #[arg(short, long, default_value = "95,99,2.5", help_heading = "Simulation parameters")]
     identity: String,
 
     /// nanopore2018, nanopore2020, nanopore2023, pacbio2016, pacbio2021, random or a model filename
@@ -75,7 +75,7 @@ struct SimulateArgs {
     qscore_model: String,
 
     /// Unsigned 64-bit seed for deterministic output (default: randomly chosen)
-    #[arg(long, help_heading = "Simulation parameters")]
+    #[arg(short, long, help_heading = "Simulation parameters")]
     seed: Option<u64>,
 
     /// Number of read simulation threads (seeded output is independent of thread count)
@@ -123,15 +123,15 @@ struct SimulateArgs {
 #[derive(Args)]
 struct ModelInputs {
     /// Reference FASTA file
-    #[arg(long, help_heading = "Required arguments")]
+    #[arg(short, long, help_heading = "Required arguments")]
     reference: PathBuf,
 
     /// FASTQ of real reads
-    #[arg(long, help_heading = "Required arguments")]
+    #[arg(short = 'R', long, help_heading = "Required arguments")]
     reads: PathBuf,
 
     /// PAF alignment of reads to the reference
-    #[arg(long, help_heading = "Required arguments")]
+    #[arg(short, long, help_heading = "Required arguments")]
     alignment: PathBuf,
 
     /// Only use this many alignments when generating the model (default: all)
@@ -218,6 +218,19 @@ mod tests {
     }
 
     #[test]
+    fn test_simulation_short_options() {
+        let args = ["badread", "simulate", "-r", "ref.fa", "-q", "50x", "-l", "300,180",
+                    "-i", "20,3", "-s", "42", "-t", "8"];
+        let Cli::Simulate(sim) = Cli::try_parse_from(args).unwrap() else { panic!() };
+        assert_eq!(sim.reference, PathBuf::from("ref.fa"));
+        assert_eq!(sim.quantity, "50x");
+        assert_eq!(sim.length, "300,180");
+        assert_eq!(sim.identity, "20,3");
+        assert_eq!(sim.seed, Some(42));
+        assert_eq!(sim.threads.get(), 8);
+    }
+
+    #[test]
     fn test_simulation_threads() {
         let args = ["badread", "simulate", "--reference", "file", "--quantity", "1x"];
         for flag in ["-t", "--threads"] {
@@ -225,6 +238,21 @@ mod tests {
             let Cli::Simulate(sim) = Cli::try_parse_from(command).unwrap() else { panic!() };
             assert_eq!(sim.threads.get(), 4);
             assert!(Cli::try_parse_from(args.into_iter().chain([flag, "0"])).is_err());
+        }
+    }
+
+    #[test]
+    fn test_model_short_options() {
+        for command in ["error_model", "qscore_model"] {
+            let args = ["badread", command, "-r", "ref.fa", "-R", "reads.fq", "-a", "reads.paf"];
+            let inputs = match Cli::try_parse_from(args).unwrap() {
+                Cli::ErrorModel(args)  => args.inputs,
+                Cli::QscoreModel(args) => args.inputs,
+                Cli::Simulate(_)       => panic!(),
+            };
+            assert_eq!(inputs.reference, PathBuf::from("ref.fa"));
+            assert_eq!(inputs.reads, PathBuf::from("reads.fq"));
+            assert_eq!(inputs.alignment, PathBuf::from("reads.paf"));
         }
     }
 
