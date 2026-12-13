@@ -117,7 +117,7 @@ Very good reads:
 ```bash
 badread simulate --reference ref.fasta --quantity 50x --error_model random \
     --qscore_model ideal --glitches 0,0,0 --junk_reads 0 --random_reads 0 --chimeras 0 \
-    --identity 30,3 --length 40000,20000 --start_adapter_seq "" --end_adapter_seq "" \
+    --identity 30,3 --length 40000,20000 --no_adapters \
     | gzip > reads.fastq.gz
 ```
 
@@ -146,7 +146,7 @@ Here is an overview of how Badread makes each of its reads:
 
 7. 'Sequence' the fragment by adding errors until it has the target percent identity.
     * Errors are chosen using the [error model](#error-model) and are added at random positions in the read.
-    * This step performs periodic alignments between the original fragment and the error-added sequence, so Badread can track the read's actual identity. This allows it to be precise (if Badread is aiming for a 91.5% identity read, it will be very close to 91.5% identity). If you find that Badread is too slow, check out [the wiki page on running it in parallel](https://github.com/rrwick/Badread/wiki/Running-in-parallel).
+    * This step performs periodic alignments between the original fragment and the error-added sequence, so Badread can track the read's actual identity. This allows it to be precise (if Badread is aiming for a 91.5% identity read, it will be very close to 91.5% identity).
 
 8. Generate quality scores for each base using the [qscore model](#qscore-model).
 
@@ -167,23 +167,23 @@ Options:
   -V, --version  Print version
 
 Required arguments:
-      --reference <REFERENCE>  Reference FASTA file (can be gzipped)
-      --quantity <QUANTITY>    Either an absolute value (e.g. 250M) or a relative depth (e.g.
-                               25x)
+  -r, --reference <REFERENCE>  Reference FASTA file (can be gzipped)
+  -q, --quantity <QUANTITY>    Either an absolute value (e.g. 250M) or a relative depth (e.g. 25x)
 
 Simulation parameters:
-      --length <LENGTH>              Fragment length distribution (mean and stdev) [default:
+  -l, --length <LENGTH>              Fragment length distribution (mean and stdev) [default:
                                      15000,13000]
-      --identity <IDENTITY>          Identity distribution (mean,max,stdev for beta or
-                                     mean,stdev for normal qscore) [default: 95,99,2.5]
+  -i, --identity <IDENTITY>          Identity distribution (mean,max,stdev for beta or mean,stdev
+                                     for normal qscore) [default: 95,99,2.5]
       --error_model <ERROR_MODEL>    nanopore2018, nanopore2020, nanopore2023, pacbio2016,
-                                     pacbio2021, random or a model filename [default:
-                                     nanopore2023]
+                                     pacbio2021, random or a model filename [default: nanopore2023]
       --qscore_model <QSCORE_MODEL>  nanopore2018, nanopore2020, nanopore2023, pacbio2016,
                                      pacbio2021, random, ideal or a model filename [default:
                                      nanopore2023]
-      --seed <SEED>                  Random seed for deterministic output (default: different
-                                     output each time)
+  -s, --seed <SEED>                  Unsigned 64-bit seed for deterministic output (default:
+                                     randomly chosen)
+  -t, --threads <THREADS>            Number of read simulation threads (seeded output is independent
+                                     of thread count) [default: 1]
 
 Adapters:
       --start_adapter <START_ADAPTER>
@@ -196,18 +196,19 @@ Adapters:
       --end_adapter_seq <END_ADAPTER_SEQ>
           Adapter sequence for read ends, or a length for a random sequence [default:
           GCAATACGTAACTGAACGAAGT]
+      --no_adapters
+          Disable adapters at read ends and chimera junctions
 
 Problems:
-      --junk_reads <JUNK_READS>      Percentage of reads that will be low-complexity junk
-                                     [default: 1]
-      --random_reads <RANDOM_READS>  Percentage of reads that will be random sequence
-                                     [default: 1]
-      --chimeras <CHIMERAS>          Percentage at which separate fragments join together
-                                     [default: 1]
+      --junk_reads <JUNK_READS>      Percentage of reads that will be low-complexity junk [default:
+                                     1]
+      --random_reads <RANDOM_READS>  Percentage of reads that will be random sequence [default: 1]
+      --chimeras <CHIMERAS>          Percentage at which separate fragments join together [default:
+                                     1]
       --glitches <GLITCHES>          Read glitch parameters (rate, size and skip) [default:
                                      10000,25,25]
-      --small_plasmid_bias           Allow the loss of small circular plasmids when fragment
-                                     lengths are too high
+      --small_plasmid_bias           Allow the loss of small circular plasmids when fragment lengths
+                                     are too high
 
 ```
 
@@ -295,8 +296,7 @@ How much adapter is added to the start/end of a read is controlled by two parame
 
 Amount controls how much of the adapter, on average, appears on the read. E.g. a start-adapter amount of 60 means that when an adapter is on the start of the read, it has an expected length of 60% its full length. Start-adapters are truncated at the start and end-adapters are truncated at the end. The amount of adapter for each read is controlled by a beta distribution, and you can interactively explore different values using [this Desmos plot](https://www.desmos.com/calculator/qzza86553k).
 
-To turn off adapters entirely, set the sequences to nothing:<br>
-`--start_adapter_seq "" --end_adapter_seq ""`
+To turn off adapters entirely, use `--no_adapters`.
 
 
 

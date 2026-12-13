@@ -91,12 +91,20 @@ struct SimulateArgs {
     end_adapter: String,
 
     /// Adapter sequence for read starts, or a length for a random sequence
-    #[arg(long, default_value = "AATGTACTTCGTTCAGTTACGTATTGCT", help_heading = "Adapters")]
+    #[arg(long, default_value = "AATGTACTTCGTTCAGTTACGTATTGCT", help_heading = "Adapters",
+          default_value_if("no_adapters", "true", ""))]
     start_adapter_seq: String,
 
     /// Adapter sequence for read ends, or a length for a random sequence
-    #[arg(long, default_value = "GCAATACGTAACTGAACGAAGT", help_heading = "Adapters")]
+    #[arg(long, default_value = "GCAATACGTAACTGAACGAAGT", help_heading = "Adapters",
+          default_value_if("no_adapters", "true", ""))]
     end_adapter_seq: String,
+
+    /// Disable adapters at read ends and chimera junctions
+    #[arg(long, help_heading = "Adapters",
+          conflicts_with_all = ["start_adapter", "end_adapter",
+                                "start_adapter_seq", "end_adapter_seq"])]
+    no_adapters: bool,
 
     /// Percentage of reads that will be low-complexity junk
     #[arg(long, default_value_t = 1.0, help_heading = "Problems")]
@@ -238,6 +246,17 @@ mod tests {
             let Cli::Simulate(sim) = Cli::try_parse_from(command).unwrap() else { panic!() };
             assert_eq!(sim.threads.get(), 4);
             assert!(Cli::try_parse_from(args.into_iter().chain([flag, "0"])).is_err());
+        }
+    }
+
+    #[test]
+    fn test_no_adapters_conflicts() {
+        let args = ["badread", "simulate", "-r", "ref.fa", "-q", "1x", "--no_adapters"];
+        for option in [["--start_adapter", "90,60"], ["--end_adapter", "50,20"],
+                       ["--start_adapter_seq", ""], ["--end_adapter_seq", ""]] {
+            let command = args.into_iter().chain(option);
+            let error = Cli::try_parse_from(command).err().unwrap();
+            assert_eq!(error.kind(), clap::error::ErrorKind::ArgumentConflict);
         }
     }
 

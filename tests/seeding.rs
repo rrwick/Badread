@@ -53,6 +53,19 @@ fn test_full_seed_range() {
 }
 
 #[test]
+fn test_no_adapters() {
+    let args = ["-r", "tests/data/test_ref_2.fasta", "-q", "10k", "-l", "300,0", "-s", "42",
+                "--chimeras", "50", "--qscore_model", "random"];
+    let expected = simulation(&args).args(["--start_adapter_seq", "", "--end_adapter_seq", ""])
+                                    .output().unwrap();
+    let actual = simulation(&args).arg("--no_adapters").output().unwrap();
+    assert!(expected.status.success() && actual.status.success());
+    assert!(String::from_utf8_lossy(&expected.stdout).contains(" chimera "));
+    assert_eq!(actual.stdout, expected.stdout);
+    assert_eq!(actual.stderr, expected.stderr);
+}
+
+#[test]
 fn test_chimera_with_hairpins() {
     let output = simulation(&["-r", "tests/data/hairpin.fasta", "-l", "205,0", "-s", "1",
                               "-q", "1", "--chimeras", "50", "--qscore_model", "random"])
