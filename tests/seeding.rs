@@ -53,6 +53,18 @@ fn test_full_seed_range() {
 }
 
 #[test]
+fn test_chimera_with_hairpins() {
+    let output = simulation(&["-r", "tests/data/hairpin.fasta", "-l", "205,0", "-s", "1",
+                              "-q", "1", "--chimeras", "50", "--qscore_model", "random"])
+                 .output().unwrap();
+    assert!(output.status.success());
+    let reads = String::from_utf8(output.stdout).unwrap();
+    assert!(reads.lines().next().unwrap().contains(
+        " left,-strand,0-115 hairpin left,+strand,0-90 chimera \
+         right,+strand,130-153 hairpin right,-strand,130-153 length="));
+}
+
+#[test]
 fn test_empty_attempts() {
     // Glitches leave one base per fragment. Attempt two trims to an empty read.
     let simulate = |threads| {
@@ -66,7 +78,7 @@ fn test_empty_attempts() {
     };
     let reads = simulate("1");
     assert_eq!(reads.lines().count(), 8);
-    assert!(reads.lines().nth(4).unwrap().contains("B,-strand,4016-4117"));
+    assert!(reads.lines().nth(4).unwrap().contains("B,-strand,5883-5984"));
     assert_eq!(simulate("4"), reads);
 }
 

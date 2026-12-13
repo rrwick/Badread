@@ -29,6 +29,7 @@ Badread is published in the [Journal of Open Source Software](http://joss.theoj.
   - [Chimeras](#chimeras)
   - [Small plasmid bias](#small-plasmid-bias)
   - [Glitches](#glitches)
+  - [Read headers](#read-headers)
 - [Contributing](#contributing)
 - [License](#license)
 
@@ -299,7 +300,6 @@ To turn off adapters entirely, set the sequences to nothing:<br>
 
 
 
-
 ### Junk and random reads
 
 Badread can add two types of completely wrong reads to the output: junk and random. Junk reads are low-complexity sequence and simulate something wrong with the sequencer. A junk fragment might look like `AATAATAATAATAATAATAAT` (and so on). Random reads are made of random sequence (25% chance of each base at each position). By default, Badread includes 1% of each type, so 2% of the total reads will be junk or random.
@@ -332,6 +332,32 @@ Glitches are points in the read where the sequence is briefly messed up. They ar
 These are specified with the `--glitches` option by giving all three parameters in a comma-delimited list (no spaces). E.g. `--glitches 5000,100,100`. Each of these parameters is a mean for a [geometric random variable](https://en.wikipedia.org/wiki/Geometric_distribution). E.g. a glitch rate of 1000 doesn't mean glitches evenly occur at 1000 bp intervals, it means glitches are _on average_ 1000 bp apart. Turn glitches off entirely with `--glitches 0,0,0`.
 
 Take a look at the [glitches page on the wiki](https://github.com/rrwick/Badread/wiki/Glitches) to see some dotplots which illustrate the concept.
+
+
+
+### Read headers
+
+Each read's header follows this format:
+* [UUID](https://en.wikipedia.org/wiki/Universally_unique_identifier)-format read name
+* Components
+  * Can be a piece of the genome (reference name, strand and coordinates), junk sequence or random sequence.
+  * A typical read is just one component.
+  * Chimeras, circular reads and hairpin reads can have multiple components, in which case "chimera", "circular" or "hairpin" will be stated in between the components.
+  * Coordinates are 0-based and end-exclusive (same system as Python indices and [PAF](https://github.com/lh3/miniasm/blob/master/PAF.md) positions) and given in terms of the positive strand.
+  * Components appear in read order, e.g. the first component listed in the header comes first in the read sequence.
+* Length: how long the read actually is (in bp).
+* Error-free length: how long the read was (in bp) before errors were added. Note that this can include adapters and the effects of glitches, so it may not equal the sum of component lengths.
+* Identity: percent identity of the read, relative to the error-free fragment (which can include adapters and glitches).
+
+Example read headers:
+```
+@ec05baab-b52a-8c10-97a1-8095a4bc604e chromosome,-strand,4521730-4532104 length=10355 error-free_length=10356 read_identity=99.884%
+@3e62a7b8-d8c0-ed7b-d2f0-ea636619f043 plasmid_1,+strand,327189-330109 circular plasmid_1,+strand,0-27330 length=30171 error-free_length=30179 read_identity=99.930%
+@6f885b25-c19f-c306-dc81-b5725b3a04ea chromosome,-strand,0-2212 circular chromosome,-strand,5367791-5369557 chimera chromosome,+strand,3932400-3934861 length=6471 error-free_length=6474 read_identity=99.877%
+@f27b5c5a-7166-f44f-c70a-ba0e2636f2bf junk_seq chimera random_seq chimera plasmid_1,+strand,168022-187615 length=26635 error-free_length=26655 read_identity=99.809%
+```
+
+Note: read headers were changed in Badread v0.6.0. Older versions of Badread reported negative-strand reads using the reverse-complement system (see [this issue](https://github.com/rrwick/Badread/issues/40)) and were inconsistent with multi-component read headers.
 
 
 

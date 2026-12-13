@@ -244,35 +244,43 @@ impl FragmentGenerator {
         let (name, contig) = self.refs.get_index(index).unwrap();
         let forward = &contig.sequence;
         let reverse = &self.reverse_refs[index];
-        let (seq, opposite, strand, hairpin) = if rng.random() {
-            (forward, reverse, '+', contig.hairpin_right)
+        let positive = rng.random();
+        let (seq, opposite, hairpin) = if positive {
+            (forward, reverse, contig.hairpin_right)
         } else {
-            (reverse, forward, '-', contig.hairpin_left)
+            (reverse, forward, contig.hairpin_left)
         };
 
         let n = seq.len();
-        if length >= n && !contig.circular && !hairpin {
-            return Some((seq.clone(), format!("{name},{strand}strand,0-{n}")));
-        }
         if length > n && contig.circular {
             return None;
         }
+        let segment = |positive: bool, start: usize, end: usize| {
+            if positive {
+                format!("{name},+strand,{start}-{end}")
+            } else {
+                format!("{name},-strand,{}-{}", n - end, n - start)
+            }
+        };
+        if length >= n && !contig.circular && !hairpin {
+            return Some((seq.clone(), segment(positive, 0, n)));
+        }
 
         let start = rng.random_range(0..n);
-        let end = start + length;
-        let mut fragment = seq[start..end.min(n)].to_vec();
-        let info = if contig.circular {
-            if end > n {
-                fragment.extend_from_slice(&seq[..end - n]);
-            }
-            format!("{name},{strand}strand,{start}-{end}")
-        } else if end > n && hairpin {
-            let extra = (end - n).min(n - start);
+        let end = start + length.min(n - start);
+        let mut fragment = seq[start..end].to_vec();
+        let mut info = segment(positive, start, end);
+        let remaining = length - fragment.len();
+        if remaining > 0 && contig.circular {
+            fragment.extend_from_slice(&seq[..remaining]);
+            info.push_str(" circular ");
+            info.push_str(&segment(positive, 0, remaining));
+        } else if remaining > 0 && hairpin {
+            let extra = remaining.min(n - start);
             fragment.extend_from_slice(&opposite[..extra]);
-            format!("{name},{strand}strand,{start}-{n} (hairpin) 0-{extra}")
-        } else {
-            format!("{name},{strand}strand,{start}-{}", end.min(n))
-        };
+            info.push_str(" hairpin ");
+            info.push_str(&segment(!positive, 0, extra));
+        }
         Some((fragment, info))
     }
 }
@@ -673,13 +681,17 @@ mod tests {
         let mut generator = fragment_generator();
         let (seq, info) = generator.get_real_fragment(5, &mut rng_for_stream(49, 0)).unwrap();
         assert_eq!(seq, b"TC");
-        assert_eq!(info, "ref,-strand,6-8");
+        assert_eq!(info, "ref,-strand,0-2");
 
         generator.refs[0].circular = true;
         let (seq, info) = generator.get_real_fragment(5, &mut rng_for_stream(49, 0)).unwrap();
         assert_eq!(seq, b"TCTTG");
-        assert_eq!(info, "ref,-strand,6-11");
-        assert!(generator.get_real_fragment(8, &mut rng_for_stream(49, 0)).is_some());
+        assert_eq!(info, "ref,-strand,0-2 circular ref,-strand,5-8");
+        let (seq, info) = generator.get_real_fragment(8, &mut rng_for_stream(27, 0)).unwrap();
+        assert_eq!(seq, b"ATTACAAG");
+        assert_eq!(info, "ref,+strand,1-8 circular ref,+strand,0-1");
+        let (_, info) = generator.get_real_fragment(7, &mut rng_for_stream(27, 0)).unwrap();
+        assert_eq!(info, "ref,+strand,1-8");
         assert!(generator.get_real_fragment(9, &mut rng_for_stream(49, 0)).is_none());
     }
 
@@ -690,7 +702,7 @@ mod tests {
         generator.refs[0].hairpin_left = true;
         let (seq, info) = generator.get_real_fragment(20, &mut rng_for_stream(49, 0)).unwrap();
         assert_eq!(seq, b"TCGA");
-        assert_eq!(info, "ref,-strand,6-8 (hairpin) 0-2");
+        assert_eq!(info, "ref,-strand,0-2 hairpin ref,+strand,0-2");
         let (seq, info) = generator.get_real_fragment(20, &mut rng_for_stream(27, 0)).unwrap();
         assert_eq!(seq, b"GATTACAA");
         assert_eq!(info, "ref,+strand,0-8");
@@ -698,7 +710,10 @@ mod tests {
         generator.refs[0].hairpin_right = true;
         let (seq, info) = generator.get_real_fragment(20, &mut rng_for_stream(27, 0)).unwrap();
         assert_eq!(seq, b"ATTACAATTGTAAT");
-        assert_eq!(info, "ref,+strand,1-8 (hairpin) 0-7");
+        assert_eq!(info, "ref,+strand,1-8 hairpin ref,-strand,1-8");
+        let (seq, info) = generator.get_real_fragment(10, &mut rng_for_stream(27, 0)).unwrap();
+        assert_eq!(seq, b"ATTACAATTG");
+        assert_eq!(info, "ref,+strand,1-8 hairpin ref,-strand,5-8");
     }
 
     #[test]
