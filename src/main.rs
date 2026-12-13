@@ -154,7 +154,7 @@ struct ErrorModelArgs {
     #[command(flatten)]
     inputs: ModelInputs,
 
-    /// Error model k-mer size
+    /// Error model k-mer size (must be at least 3)
     #[arg(long, default_value_t = 7)]
     k_size: usize,
 

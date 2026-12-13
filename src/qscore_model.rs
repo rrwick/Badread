@@ -37,7 +37,9 @@ pub fn qscore_model(args: QScoreModelArgs) {
     eprintln!();
 
     let mut stdout = io::stdout().lock();
+    let mut missing = vec!["=", "X", "I"];
     let mut print_counts = |name: &str, counts: &QScoreCounts| {
+        missing.retain(|&op| op != name);
         writeln!(stdout, "{}", counts.model_line(name))
             .unwrap_or_else(|e| quit_with_error(&format!("could not write qscore model: {e}")));
     };
@@ -50,6 +52,11 @@ pub fn qscore_model(args: QScoreModelArgs) {
         if counts.total >= args.min_occur {
             print_counts(&String::from_utf8_lossy(&cigar), &counts);
         }
+    }
+    if !missing.is_empty() {
+        eprintln!("Warning: this qscore model lacks required distributions for {}. \
+                   Try more training data, a lower --min_occur or a higher --max_output.",
+                  missing.join(", "));
     }
 }
 

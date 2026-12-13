@@ -24,9 +24,12 @@ use crate::alignment::{AlignedSequences, align, training_alignments};
 use crate::misc::{ModelKind, get_random_base, model_entry, only_acgt, quit_with_error};
 
 
+const MIN_KMER_SIZE: usize = 3;
+
+
 pub fn error_model(args: ErrorModelArgs) {
-    if args.k_size == 0 {
-        quit_with_error("error model k-mer size must be positive");
+    if args.k_size < MIN_KMER_SIZE {
+        quit_with_error(&format!("error model k-mer size must be at least {MIN_KMER_SIZE}"));
     }
     let mut counts = KmerCounts::new();
     for alignment in training_alignments(&args.inputs, b'-') {
@@ -141,7 +144,7 @@ impl ErrorModel {
             if kmer_size == 0 {
                 kmer_size = kmer.len();
             }
-            if kmer.len() != kmer_size || kmer_size < 3 {
+            if kmer.len() != kmer_size || kmer_size < MIN_KMER_SIZE {
                 invalid();
             }
             let mut alternatives = Vec::new();
@@ -347,6 +350,18 @@ mod tests {
                 assert_eq!(aligned.base(i), part.as_bytes());
             }
         }
+    }
+
+    #[test]
+    #[should_panic(expected = "error model k-mer size must be at least 3")]
+    fn test_kmer_size_too_small() {
+        use clap::Parser;
+        use crate::Cli;
+
+        let args = ["badread", "error_model", "-r", "ref.fa", "-R", "reads.fq", "-a", "reads.paf",
+                    "--k_size", "2"];
+        let Cli::ErrorModel(args) = Cli::try_parse_from(args).unwrap() else { panic!() };
+        error_model(args);
     }
 
     #[test]
