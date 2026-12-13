@@ -137,7 +137,6 @@ impl ErrorModel {
         let mut kmer_size = 0;
         for line in ModelKind::Error.lines(name) {
             let Some((kmer, _)) = line.split_once(',') else { invalid() };
-            eprint!("\r  {kmer}");
             let kmer = kmer.as_bytes();
             if kmer_size == 0 {
                 kmer_size = kmer.len();
@@ -173,8 +172,7 @@ impl ErrorModel {
         if distributions.is_empty() {
             invalid();
         }
-        eprintln!("\r  done: loaded error distributions for {} {kmer_size}-mers",
-                  distributions.len());
+        eprintln!("  done: loaded distributions for {} {kmer_size}-mers", distributions.len());
         Self { kmer_size, distributions }
     }
 

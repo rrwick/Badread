@@ -53,6 +53,19 @@ fn test_full_seed_range() {
 }
 
 #[test]
+fn test_progress_updates() {
+    let output = simulation(&["-r", "tests/data/test_ref_2.fasta", "-s", "42", "-q", "110k",
+                              "-l", "101,0", "-i", "100,100,0", "--qscore_model", "random",
+                              "--chimeras", "0", "--glitches", "0,0,0", "--no_adapters"])
+                 .output().unwrap();
+    assert!(output.status.success());
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    assert_eq!(stderr.matches("\rSimulating:").count(), 1001);
+    assert!(stderr.contains("\rSimulating: 0 reads  0 bp  0.0%"));
+    assert!(stderr.trim_end().ends_with("100.0%"));
+}
+
+#[test]
 fn test_no_adapters() {
     let args = ["-r", "tests/data/test_ref_2.fasta", "-q", "10k", "-l", "300,0", "-s", "42",
                 "--chimeras", "50", "--qscore_model", "random"];

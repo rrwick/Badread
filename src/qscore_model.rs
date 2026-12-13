@@ -202,7 +202,6 @@ impl QScoreModel {
         let invalid = || {
             quit_with_error(&format!("{name} does not seem to be a valid qscore model file"))
         };
-        let mut previous_len = 0;
         for line in ModelKind::Qscore.lines(name) {
             let mut fields = line.trim().split(';');
             let cigar = fields.next().unwrap();
@@ -215,8 +214,6 @@ impl QScoreModel {
                 invalid();
             }
             self.kmer_size = self.kmer_size.max(k);
-            eprint!("\r  {cigar:previous_len$}");
-            previous_len = cigar.len();
 
             let mut scores = Vec::new();
             let mut probs = Vec::new();
@@ -236,8 +233,7 @@ impl QScoreModel {
                 invalid();
             }
         }
-        eprintln!("\r  done: loaded qscore distributions for {} alignments",
-                  self.distributions.len());
+        eprintln!("  done: loaded distributions for {} alignments", self.distributions.len());
     }
 
     /// Return the ASCII quality for the middle base. If a context is absent,

@@ -106,7 +106,8 @@ pub fn simulate(args: SimulateArgs) {
 
     let mut stdout = io::stdout().lock();
     let (mut count, mut total) = (0, 0);
-    eprint!("{}", progress_message(count, total, target));
+    let mut last_percent = 0.0;
+    eprint!("{}", progress_message(count, total, last_percent));
     run_attempts(usize::from(args.threads.get()), generate, |result| {
         let Some(record) = result.unwrap_or_else(|message| quit_with_error(message)) else {
             return false;
@@ -114,7 +115,11 @@ pub fn simulate(args: SimulateArgs) {
         record.write_fastq(&mut stdout);
         total += record.read.sequence.len();
         count += 1;
-        eprint!("{}", progress_message(count, total, target));
+        let percent = progress_percent(total, target);
+        if percent > last_percent {
+            eprint!("{}", progress_message(count, total, percent));
+            last_percent = percent;
+        }
         total >= target
     });
     eprintln!("\n");
@@ -635,10 +640,15 @@ fn print_glitch_summary([rate, size, skip]: [f64; 3]) {
 }
 
 
+fn progress_percent(bp: usize, target: usize) -> f64 {
+    let tenths = 1000 * bp.min(target) as u128 / target as u128;
+    tenths as f64 / 10.0
+}
+
+
 // Keep the progress line the same width when switching from one read to two.
-fn progress_message(count: usize, bp: usize, target: usize) -> String {
+fn progress_message(count: usize, bp: usize, percent: f64) -> String {
     let plural = if count == 1 { " " } else { "s" };
-    let percent = ((1000.0 * bp as f64 / target as f64).trunc() / 10.0).min(100.0);
     format!("\rSimulating: {} read{plural}  {} bp  {percent:.1}%", with_commas(count),
             with_commas(bp))
 }
@@ -942,7 +952,9 @@ mod tests {
 
     #[test]
     fn test_progress() {
-        assert_eq!(progress_message(1, 350, 1200), "\rSimulating: 1 read   350 bp  29.1%");
-        assert_eq!(progress_message(5, 1528, 1200), "\rSimulating: 5 reads  1,528 bp  100.0%");
+        assert_eq!(progress_percent(350, 1200), 29.1);
+        assert_eq!(progress_percent(1528, 1200), 100.0);
+        assert_eq!(progress_message(1, 350, 29.1), "\rSimulating: 1 read   350 bp  29.1%");
+        assert_eq!(progress_message(5, 1528, 100.0), "\rSimulating: 5 reads  1,528 bp  100.0%");
     }
 }
