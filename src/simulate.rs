@@ -459,14 +459,21 @@ fn load_reference(path: &Path) -> Reference {
     let plural = if refs.len() == 1 { "" } else { "s" };
     eprintln!("  {} contig{plural}:", with_commas(refs.len()));
     let mut total = 0;
-    for (name, contig) in &refs {
+    let shown = if refs.len() > 100 { 10 } else { refs.len() };
+    for (index, (name, contig)) in refs.iter().enumerate() {
         let len = contig.sequence.len();
         if len == 0 {
             quit_with_error(&format!("empty reference contig {name}"));
         }
+        total += len;
+        if index >= shown {
+            continue;
+        }
         let topology = if contig.circular { "circular" } else { "linear" };
         eprintln!("    {name}: {} bp, {topology}, {:.2}x depth", with_commas(len), contig.depth);
-        total += len;
+    }
+    if refs.len() > shown {
+        eprintln!("    ... {} contigs omitted", with_commas(refs.len() - shown));
     }
     if refs.len() > 1 {
         eprintln!("  total size: {} bp", with_commas(total));
@@ -482,18 +489,26 @@ fn adjust_depths(refs: &mut Reference, lengths: &FragmentLengths, small_plasmid_
     if small_plasmid_bias && refs.values().all(|c| c.circular) {
         return;
     }
-    let samples: Vec<_> = (0..100_000).map(|_| lengths.get_fragment_length(rng)).collect();
-    let total: u128 = samples.iter().map(|&x| x as u128).sum();
+    let mut samples: Vec<_> = (0..100_000).map(|_| lengths.get_fragment_length(rng)).collect();
+    samples.sort_unstable();
+    let mut total = 0_u128;
+    let mut prefix_sums = Vec::with_capacity(samples.len() + 1);
+    prefix_sums.push(total);
+    for &length in &samples {
+        total += length as u128;
+        prefix_sums.push(total);
+    }
+
     for contig in refs.values_mut() {
+        if contig.circular && small_plasmid_bias {
+            continue;
+        }
         let len = contig.sequence.len();
-        let passing: u128 = if contig.circular {
-            if small_plasmid_bias {
-                continue;
-            }
-            samples.iter().filter(|&&x| x <= len).map(|&x| x as u128).sum()
-        } else {
-            samples.iter().map(|&x| x.min(len) as u128).sum()
-        };
+        let fits = samples.partition_point(|&length| length <= len);
+        let mut passing = prefix_sums[fits];
+        if !contig.circular {
+            passing += (samples.len() - fits) as u128 * len as u128;
+        }
         if passing == 0 {
             quit_with_error("fragment length distribution incompatible with reference lengths - \
                              try running with --small_plasmid_bias to avoid this error");
@@ -854,6 +869,35 @@ mod tests {
                 // Only about one thirtieth of the sampled bases fit on the short contig.
                 assert!((2700.0..3300.0).contains(&refs["H"].depth));
             }
+        }
+    }
+
+    #[test]
+    fn test_depth_adjustment_matches_direct_sums() {
+        let lengths = FragmentLengths::new("160,130");
+        let mut expected_rng = rng_for_stream(42, 0);
+        let mut total = 0_u128;
+        let mut linear = 0_u128;
+        let mut circular = 0_u128;
+        for _ in 0..100_000 {
+            let length = lengths.get_fragment_length(&mut expected_rng) as u128;
+            total += length;
+            linear += length.min(50);
+            if length <= 50 {
+                circular += length;
+            }
+        }
+        let next_draw = expected_rng.random::<u64>();
+        for bias in [false, true] {
+            let mut refs = load_fasta(Path::new("tests/data/test_ref_5.fasta"));
+            refs["G"].sequence.truncate(50);
+            refs["G"].circular = false;
+            let mut rng = rng_for_stream(42, 0);
+            adjust_depths(&mut refs, &lengths, bias, &mut rng);
+            assert_eq!(refs["G"].depth, total as f64 / linear as f64);
+            let ratio = if bias { 1.0 } else { total as f64 / circular as f64 };
+            assert_eq!(refs["H"].depth, 100.0 * ratio);
+            assert_eq!(rng.random::<u64>(), next_draw);
         }
     }
 
