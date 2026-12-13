@@ -202,7 +202,6 @@ pub fn load_fastq(path: &Path) -> HashMap<String, Read> {
     }
     eprint!("Loading reads");
     let mut reads = HashMap::new();
-    let mut count = 0;
     while let Some(line) = lines.next() {
         let Some(header) = line.trim().strip_prefix('@') else { continue };
         let name = header.split_whitespace().next()
@@ -212,11 +211,21 @@ pub fn load_fastq(path: &Path) -> HashMap<String, Read> {
                  .unwrap_or_else(|| quit_with_error(&format!("incomplete FASTQ record for {name}")))
         };
         let sequence = next().trim().to_ascii_uppercase().into_bytes();
-        next();  // Skip the '+' line.
+        if !next().starts_with('+') {
+            eprintln!();
+            quit_with_error(&format!("expected '+' line for FASTQ read {name}"));
+        }
         let qualities = next().trim().as_bytes().to_vec();
-        reads.insert(name.to_owned(), Read { sequence, qualities });
-        count += 1;
-        if count % 1000 == 0 {
+        if sequence.len() != qualities.len() {
+            eprintln!();
+            quit_with_error(&format!("FASTQ read {name} has {} bases and {} quality scores",
+                                     sequence.len(), qualities.len()));
+        }
+        if reads.insert(name.to_owned(), Read { sequence, qualities }).is_some() {
+            eprintln!();
+            quit_with_error(&format!("duplicate FASTQ name: {name}"));
+        }
+        if reads.len().is_multiple_of(1000) {
             eprint!(".");
         }
     }
@@ -389,6 +398,24 @@ mod tests {
     #[should_panic(expected = "is not FASTQ format")]
     fn test_empty_fastq() {
         load_fastq(Path::new("tests/data/test_empty_file"));
+    }
+
+    #[test]
+    #[should_panic(expected = "duplicate FASTQ name: read_1")]
+    fn test_duplicate_fastq_name() {
+        load_fastq(Path::new("tests/data/duplicate_names.fastq"));
+    }
+
+    #[test]
+    #[should_panic(expected = "expected '+' line for FASTQ read read_2")]
+    fn test_invalid_fastq_separator() {
+        load_fastq(Path::new("tests/data/invalid_separator.fastq"));
+    }
+
+    #[test]
+    #[should_panic(expected = "FASTQ read read_1 has 4 bases and 3 quality scores")]
+    fn test_mismatched_fastq_lengths() {
+        load_fastq(Path::new("tests/data/mismatched_lengths.fastq"));
     }
 
     #[test]
