@@ -446,14 +446,14 @@ fn check_settings(args: &SimulateArgs) {
     }
     ModelKind::Error.check(&args.error_model);
     ModelKind::Qscore.check(&args.qscore_model);
-    if args.chimeras > 50.0 {
-        quit_with_error("--chimeras cannot be greater than 50");
+    if !(0.0..=50.0).contains(&args.chimeras) {
+        quit_with_error("--chimeras must be between 0 and 50");
     }
-    if args.junk_reads > 100.0 {
-        quit_with_error("--junk_reads cannot be greater than 100");
+    if !(0.0..=100.0).contains(&args.junk_reads) {
+        quit_with_error("--junk_reads must be between 0 and 100");
     }
-    if args.random_reads > 100.0 {
-        quit_with_error("--random_reads cannot be greater than 100");
+    if !(0.0..=100.0).contains(&args.random_reads) {
+        quit_with_error("--random_reads must be between 0 and 100");
     }
     if args.junk_reads + args.random_reads > 100.0 {
         quit_with_error("--junk_reads and --random_reads cannot sum to more than 100");
@@ -738,6 +738,25 @@ mod tests {
         assert_eq!(read.sequence, fragment);
         assert_eq!(read.qualities.len(), fragment.len());
         assert_eq!(read.identity, 1.0);
+    }
+
+    #[test]
+    fn test_read_percentages() {
+        use clap::Parser;
+        use crate::Cli;
+
+        let args = ["badread", "simulate", "-r", "tests/data/test_ref_2.fasta", "-q", "1"];
+        let Cli::Simulate(mut sim) = Cli::try_parse_from(args).unwrap() else { panic!() };
+        for rates in [(0.0, 0.0, 100.0), (50.0, 100.0, 0.0)] {
+            (sim.chimeras, sim.junk_reads, sim.random_reads) = rates;
+            check_settings(&sim);
+        }
+        for rates in [(-1.0, 0.0, 0.0), (0.0, -1.0, 0.0), (0.0, 0.0, -1.0),
+                      (f64::NAN, 0.0, 0.0), (0.0, f64::NAN, 0.0), (0.0, 0.0, f64::NAN),
+                      (51.0, 0.0, 0.0), (0.0, 60.0, 41.0)] {
+            (sim.chimeras, sim.junk_reads, sim.random_reads) = rates;
+            assert!(std::panic::catch_unwind(|| check_settings(&sim)).is_err(), "{rates:?}");
+        }
     }
 
     #[test]
