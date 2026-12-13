@@ -17,6 +17,8 @@ use rand_distr::{Beta, Geometric};
 use std::borrow::Cow;
 use std::io::{self, Write};
 use std::path::Path;
+use std::sync::{Mutex, mpsc};
+use std::thread;
 
 use crate::SimulateArgs;
 use crate::alignment::{align, identity_from_cigar};
@@ -89,27 +91,78 @@ pub fn simulate(args: SimulateArgs) {
         glitches: [glitches[0], glitches[1], glitches[2]],
     };
 
-    let mut stdout = io::stdout().lock();
-    let (mut count, mut total) = (0, 0);
-    let mut attempt = 0;
-    eprint!("{}", progress_message(count, total, target));
-    while total < target {
-        // Empty reads consume an attempt, so the output count cannot be the stream ID.
-        attempt += 1;
+    let generate = |attempt| -> Result<Option<FastqRecord>, &'static str> {
         let mut rng = rng_for_stream(seed, attempt);
-        let (fragment, info) = fragments.build_fragment(&mut rng);
+        let (fragment, info) = fragments.build_fragment(&mut rng)?;
         let target_identity = identities.get_identity(&mut rng);
         let read = sequence_fragment(&fragment, target_identity, &error_model, &qscore_model,
                                      &mut rng);
+        // Empty reads consume an attempt, but only non-empty reads draw a name.
         if read.sequence.is_empty() {
-            continue;
+            return Ok(None);
         }
-        read.write_fastq(&mut stdout, rng.random(), &info, fragment.len());
-        total += read.sequence.len();
+        Ok(Some(FastqRecord { read, id: rng.random(), info, fragment_len: fragment.len() }))
+    };
+
+    let mut stdout = io::stdout().lock();
+    let (mut count, mut total) = (0, 0);
+    eprint!("{}", progress_message(count, total, target));
+    run_attempts(usize::from(args.threads.get()), generate, |result| {
+        let Some(record) = result.unwrap_or_else(|message| quit_with_error(message)) else {
+            return false;
+        };
+        record.write_fastq(&mut stdout);
+        total += record.read.sequence.len();
         count += 1;
         eprint!("{}", progress_message(count, total, target));
-    }
+        total >= target
+    });
     eprintln!("\n");
+}
+
+
+/// Consume attempts in stream order until the writer reaches its target.
+fn run_attempts<T: Send>(threads: usize, generate: impl Fn(u64) -> T + Sync,
+                         mut write: impl FnMut(T) -> bool) {
+    if threads == 1 {
+        for attempt in 1.. {
+            if write(generate(attempt)) {
+                return;
+            }
+        }
+    }
+
+    // Reserve a place in the output queue while assigning the stream number. The writer
+    // holds one more attempt outside the queue while it waits for that read to finish.
+    let (queue, pending) = mpsc::sync_channel(4 * threads - 1);
+    let last_attempt = Mutex::new(0);
+    let worker = || loop {
+        let (reply, result) = mpsc::sync_channel(1);
+        let attempt = {
+            let mut last = last_attempt.lock().unwrap();
+            if queue.send(result).is_err() {
+                break;
+            }
+            *last += 1;
+            *last
+        };
+        if reply.send(generate(attempt)).is_err() {
+            break;
+        }
+    };
+
+    thread::scope(|scope| {
+        for _ in 0..threads {
+            thread::Builder::new().spawn_scoped(scope, worker).unwrap_or_else(|e| {
+                quit_with_error(&format!("could not start simulation thread: {e}"))
+            });
+        }
+        for result in pending {
+            if write(result.recv().unwrap()) {
+                break;
+            }
+        }
+    });
 }
 
 
@@ -134,10 +187,10 @@ struct FragmentGenerator {
 }
 
 impl FragmentGenerator {
-    fn build_fragment(&self, rng: &mut impl Rng) -> (Vec<u8>, String) {
-        let start_len = self.start.fragment_length(rng);
+    fn build_fragment(&self, rng: &mut impl Rng) -> Result<(Vec<u8>, String), &'static str> {
+        let start_len = self.start.fragment_length(rng)?;
         let mut fragment = self.start.sequence[self.start.sequence.len() - start_len..].to_vec();
-        let (seq, mut info) = self.get_fragment(rng);
+        let (seq, mut info) = self.get_fragment(rng)?;
         fragment.extend_from_slice(&seq);
 
         while rng.random::<f64>() < self.chimera_rate {
@@ -149,37 +202,37 @@ impl FragmentGenerator {
             if rng.random::<f64>() < CHIMERA_START_ADAPTER_CHANCE {
                 fragment.extend_from_slice(&self.start.sequence);
             }
-            let (seq, next_info) = self.get_fragment(rng);
+            let (seq, next_info) = self.get_fragment(rng)?;
             fragment.extend_from_slice(&seq);
             info.push_str(" chimera ");
             info.push_str(&next_info);
         }
-        let end_len = self.end.fragment_length(rng);
+        let end_len = self.end.fragment_length(rng)?;
         fragment.extend_from_slice(&self.end.sequence[..end_len]);
-        (add_glitches(fragment, self.glitches, rng), info)
+        Ok((add_glitches(fragment, self.glitches, rng), info))
     }
 
-    fn get_fragment(&self, rng: &mut impl Rng) -> (Vec<u8>, String) {
+    fn get_fragment(&self, rng: &mut impl Rng) -> Result<(Vec<u8>, String), &'static str> {
         let length = self.lengths.get_fragment_length(rng);
         let draw = rng.random::<f64>();
         if draw < self.junk_rate {
             let repeat_len = rng.random_range(1..=5);
             let repeat = get_random_sequence(repeat_len, rng);
             let seq = repeat.into_iter().cycle().take(length).collect();
-            return (seq, "junk_seq".to_owned());
+            return Ok((seq, "junk_seq".to_owned()));
         }
         if draw < self.junk_rate + self.random_rate {
-            return (get_random_sequence(length, rng), "random_seq".to_owned());
+            return Ok((get_random_sequence(length, rng), "random_seq".to_owned()));
         }
 
         // Retry the contig and strand, keeping the original fragment length.
         for _ in 0..1000 {
             if let Some(fragment) = self.get_real_fragment(length, rng) {
-                return fragment;
+                return Ok(fragment);
             }
         }
-        quit_with_error("failed to generate any sequence fragments - \
-                         are your read lengths incompatible with your reference contig lengths?")
+        Err("failed to generate any sequence fragments - \
+             are your read lengths incompatible with your reference contig lengths?")
     }
 
     fn get_real_fragment(&self, length: usize, rng: &mut impl Rng) -> Option<(Vec<u8>, String)> {
@@ -264,13 +317,22 @@ struct SimulatedRead {
     identity: f64,
 }
 
-impl SimulatedRead {
-    fn write_fastq(&self, out: &mut impl Write, id: u128, info: &str, fragment_len: usize) {
-        let name = read_name(id);
+
+struct FastqRecord {
+    read: SimulatedRead,
+    id: u128,
+    info: String,
+    fragment_len: usize,
+}
+
+impl FastqRecord {
+    fn write_fastq(&self, out: &mut impl Write) {
+        let Self { read, id, info, fragment_len } = self;
+        let name = read_name(*id);
         let header = format!("@{name} {info} length={} error-free_length={fragment_len} \
                               read_identity={:.3}%\n",
-                             self.sequence.len(), self.identity * 100.0);
-        for part in [header.as_bytes(), &self.sequence, b"\n+\n", &self.qualities, b"\n"] {
+                             read.sequence.len(), read.identity * 100.0);
+        for part in [header.as_bytes(), &read.sequence, b"\n+\n", &read.qualities, b"\n"] {
             out.write_all(part)
                .unwrap_or_else(|e| quit_with_error(&format!("could not write FASTQ: {e}")));
         }
@@ -280,6 +342,7 @@ impl SimulatedRead {
 
 /// Add errors to the fragment until its estimated identity reaches the target, then assign
 /// quality scores to the resulting read.
+#[inline(always)]
 fn sequence_fragment(fragment: &[u8], target_identity: f64, error_model: &ErrorModel,
                      qscore_model: &QScoreModel, rng: &mut impl Rng) -> SimulatedRead {
     // Buffer both ends so that the first and last bases can also receive errors.
@@ -506,24 +569,24 @@ impl Adapter {
         }
     }
 
-    fn fragment_length(&self, rng: &mut impl Rng) -> usize {
+    fn fragment_length(&self, rng: &mut impl Rng) -> Result<usize, &'static str> {
         if self.sequence.is_empty() || self.rate == 0.0 || self.amount == 0.0 {
-            return 0;
+            return Ok(0);
         }
         if !(0.0..=1.0).contains(&self.rate) {
-            quit_with_error("adapter rate must be between 0 and 100");
+            return Err("adapter rate must be between 0 and 100");
         }
         if rng.random::<f64>() >= self.rate {
-            return 0;
+            return Ok(0);
         }
         if self.amount == 1.0 {
-            return self.sequence.len();
+            return Ok(self.sequence.len());
         }
         if !(0.0..1.0).contains(&self.amount) {
-            quit_with_error("adapter amount must be between 0 and 100");
+            return Err("adapter amount must be between 0 and 100");
         }
         let a = 2.0 * self.amount;
-        (self.sequence.len() as f64 * rng.sample(Beta::new(a, 2.0 - a).unwrap())) as usize
+        Ok((self.sequence.len() as f64 * rng.sample(Beta::new(a, 2.0 - a).unwrap())) as usize)
     }
 
     fn print_summary(&self, which: &str) {
@@ -627,13 +690,13 @@ mod tests {
     fn test_full_and_disabled_adapters() {
         let mut generator = fragment_generator();
         let mut rng = rng_for_stream(42, 0);
-        let (seq, _) = generator.build_fragment(&mut rng);
+        let (seq, _) = generator.build_fragment(&mut rng).unwrap();
         assert!(seq.starts_with(b"ACG") && seq.ends_with(b"GCA"));
         assert_eq!(seq.len(), 3 + 8 + 3);
 
         generator.start.rate = 0.0;
         generator.end.amount = 0.0;
-        let (seq, _) = generator.build_fragment(&mut rng);
+        let (seq, _) = generator.build_fragment(&mut rng).unwrap();
         assert!(seq == b"GATTACAA" || seq == b"TTGTAATC");
     }
 
@@ -669,7 +732,9 @@ mod tests {
         let read = sequence_fragment(fragment, 0.72, &ErrorModel::new("random"),
                                      &QScoreModel::new("ideal"), &mut rng);
         let mut output = Vec::new();
-        read.write_fastq(&mut output, rng.random(), "random_seq", fragment.len());
+        let record = FastqRecord { read, id: rng.random(), info: "random_seq".to_owned(),
+                                   fragment_len: fragment.len() };
+        record.write_fastq(&mut output);
         assert_eq!(output, b"@7c5ea604-3458-6a6c-915e-48ca41ad0242 random_seq length=36 \
                              error-free_length=32 read_identity=72.500%\n\
                              ACGTGGGTTATCGGAGTCTACGACTGGAAATCCGGT\n+\n\
@@ -682,6 +747,24 @@ mod tests {
         let read = sequence_fragment(b"T", 0.55, &ErrorModel::new("random"),
                                      &QScoreModel::new("ideal"), &mut rng);
         assert!(read.sequence.is_empty() && read.qualities.is_empty());
+    }
+
+    #[test]
+    fn test_attempt_order() {
+        // Make the first worker wait until another has finished the second attempt.
+        let barrier = std::sync::Barrier::new(2);
+        let generate = |attempt| {
+            if attempt == 1 || attempt == 3 {
+                barrier.wait();
+            }
+            attempt
+        };
+        let mut attempts = Vec::new();
+        run_attempts(2, generate, |attempt| {
+            attempts.push(attempt);
+            attempts.len() == 50
+        });
+        assert_eq!(attempts, (1..=50).collect::<Vec<_>>());
     }
 
     #[test]

@@ -14,6 +14,7 @@
 #![forbid(unsafe_code)]
 
 use clap::{Args, Parser, crate_version};
+use std::num::NonZeroU16;
 use std::path::PathBuf;
 
 mod alignment;
@@ -76,6 +77,10 @@ struct SimulateArgs {
     /// Unsigned 64-bit seed for deterministic output (default: randomly chosen)
     #[arg(long, help_heading = "Simulation parameters")]
     seed: Option<u64>,
+
+    /// Number of read simulation threads (seeded output is independent of thread count)
+    #[arg(short, long, default_value = "1", help_heading = "Simulation parameters")]
+    threads: NonZeroU16,
 
     /// Adapter parameters for read starts (rate and amount)
     #[arg(long, default_value = "90,60", help_heading = "Adapters")]
@@ -202,6 +207,7 @@ mod tests {
         assert_eq!(sim.error_model, "nanopore2023");
         assert_eq!(sim.qscore_model, "nanopore2023");
         assert_eq!(sim.seed, None);
+        assert_eq!(sim.threads.get(), 1);
         assert!(!sim.small_plasmid_bias);
 
         let repeated_seed = args.into_iter().chain(["--seed", "1", "--seed", "2"]);
@@ -209,6 +215,17 @@ mod tests {
         assert!(Cli::try_parse_from(repeated_seed).is_err());
         assert!(Cli::try_parse_from(abbreviated).is_err());
         assert!(Cli::try_parse_from(["badread", "plot"]).is_err());
+    }
+
+    #[test]
+    fn test_simulation_threads() {
+        let args = ["badread", "simulate", "--reference", "file", "--quantity", "1x"];
+        for flag in ["-t", "--threads"] {
+            let command = args.into_iter().chain([flag, "4"]);
+            let Cli::Simulate(sim) = Cli::try_parse_from(command).unwrap() else { panic!() };
+            assert_eq!(sim.threads.get(), 4);
+            assert!(Cli::try_parse_from(args.into_iter().chain([flag, "0"])).is_err());
+        }
     }
 
     #[test]

@@ -14,11 +14,18 @@
 use std::process::Command;
 
 
-fn simulate(seed: Option<u64>) -> (u64, Vec<u8>) {
+fn simulation(args: &[&str]) -> Command {
     let mut command = Command::new(env!("CARGO_BIN_EXE_badread"));
-    command.args(["simulate", "--reference", "tests/data/test_ref_2.fasta", "--quantity", "2k",
-                  "--length", "300,180", "--error_model", "random", "--qscore_model", "ideal",
-                  "--start_adapter_seq", "20", "--start_adapter", "100,100"]);
+    command.args(["simulate", "--error_model", "random"]).args(args);
+    command
+}
+
+
+fn simulate(seed: Option<u64>, threads: usize) -> (u64, Vec<u8>) {
+    let mut command = simulation(&["--reference", "tests/data/test_ref_2.fasta", "--quantity", "2k",
+                                   "--length", "300,180", "--qscore_model", "ideal",
+                                   "--start_adapter_seq", "20", "--start_adapter", "100,100"]);
+    command.arg("--threads").arg(threads.to_string());
     if let Some(seed) = seed {
         command.arg("--seed").arg(seed.to_string());
     }
@@ -33,14 +40,56 @@ fn simulate(seed: Option<u64>) -> (u64, Vec<u8>) {
 
 #[test]
 fn test_replay_generated_seed() {
-    let (seed, reads) = simulate(None);
-    assert_eq!(simulate(Some(seed)), (seed, reads));
+    let (seed, reads) = simulate(None, 1);
+    assert_eq!(simulate(Some(seed), 4), (seed, reads));
 }
 
 #[test]
 fn test_full_seed_range() {
-    let (seed, reads) = simulate(Some(u64::MAX));
+    let (seed, reads) = simulate(Some(u64::MAX), 1);
     assert_eq!(seed, u64::MAX);
-    assert_ne!(reads, simulate(Some(u32::MAX.into())).1);
-    assert_eq!(simulate(Some(0)).0, 0);
+    assert_ne!(reads, simulate(Some(u32::MAX.into()), 1).1);
+    assert_eq!(simulate(Some(0), 1).0, 0);
+}
+
+#[test]
+fn test_empty_attempts() {
+    // Glitches leave one base per fragment. Attempt two trims to an empty read.
+    let simulate = |threads| {
+        let mut command = simulation(&["-t", threads, "--seed", "42", "--quantity", "2",
+                                       "--reference", "tests/data/test_ref_2.fasta",
+                                       "--length", "101,0", "--glitches", "1,0,1000000",
+                                       "--identity", "51,51,0", "--qscore_model", "ideal"]);
+        let output = command.output().unwrap();
+        assert!(output.status.success());
+        String::from_utf8(output.stdout).unwrap()
+    };
+    let reads = simulate("1");
+    assert_eq!(reads.lines().count(), 8);
+    assert!(reads.lines().nth(4).unwrap().contains("B,-strand,4016-4117"));
+    assert_eq!(simulate("4"), reads);
+}
+
+#[test]
+fn test_fragment_failure_at_target() {
+    // The first eight reads total exactly 3,900 bp. The next attempt fails.
+    let simulate = |threads, quantity| {
+        let mut command = simulation(&["-t", threads, "--seed", "52", "--quantity", quantity,
+                                       "--reference", "tests/data/test_ref_5.fasta",
+                                       "--length", "500,400", "--qscore_model", "random"]);
+        command.output().unwrap()
+    };
+    let expected = simulate("1", "3900");
+    assert!(expected.status.success());
+    assert_eq!(expected.stdout.iter().filter(|&&b| b == b'\n').count(), 8 * 4);
+    for threads in ["2", "4"] {
+        let exact = simulate(threads, "3900");
+        assert!(exact.status.success());
+        assert_eq!(exact.stdout, expected.stdout);
+
+        let failed = simulate(threads, "3901");
+        assert_eq!(failed.status.code(), Some(1));
+        assert!(String::from_utf8_lossy(&failed.stderr).contains("failed to generate"));
+        assert_eq!(failed.stdout, expected.stdout);
+    }
 }
