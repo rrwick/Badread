@@ -49,8 +49,13 @@ pub fn simulate(args: SimulateArgs) {
     eprintln!("Random seed: {seed}");
     let mut rng = rng_for_stream(seed, 0);
 
+    let (mut refs, ref_size) = load_reference(&args.reference);
+    let target = get_target_size(ref_size, &args.quantity);
+    if target == 0 {
+        quit_with_error("target read set size is zero");
+    }
+
     // Keep the reverse strands and sampling weights in the same order as the FASTA records.
-    let mut refs = load_reference(&args.reference);
     let reverse_refs: Vec<_> = refs.values().map(|c| reverse_complement(&c.sequence)).collect();
 
     lengths.print_summary();
@@ -71,12 +76,7 @@ pub fn simulate(args: SimulateArgs) {
     eprintln!("  junk read rate:    {}%", args.junk_reads);
     eprintln!("  random read rate:  {}%", args.random_reads);
 
-    let ref_size = refs.values().map(|c| c.sequence.len()).sum();
-    let target = get_target_size(ref_size, &args.quantity);
     eprintln!("\nTarget read set size: {} bp\n", with_commas(target));
-    if target == 0 {
-        quit_with_error("target read set size is zero");
-    }
 
     let fragments = FragmentGenerator {
         refs,
@@ -461,7 +461,7 @@ fn check_settings(args: &SimulateArgs) {
 }
 
 
-fn load_reference(path: &Path) -> Reference {
+fn load_reference(path: &Path) -> (Reference, usize) {
     eprintln!("\nLoading reference from {}", path.display());
     let refs = load_fasta(path);
     let plural = if refs.len() == 1 { "" } else { "s" };
@@ -486,7 +486,7 @@ fn load_reference(path: &Path) -> Reference {
     if refs.len() > 1 {
         eprintln!("  total size: {} bp", with_commas(total));
     }
-    refs
+    (refs, total)
 }
 
 
@@ -647,6 +647,8 @@ fn progress_message(count: usize, bp: usize, target: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use clap::Parser;
+    use crate::Cli;
 
     fn fragment_generator() -> FragmentGenerator {
         let contig = crate::misc::Contig {
@@ -739,9 +741,6 @@ mod tests {
 
     #[test]
     fn test_read_percentages() {
-        use clap::Parser;
-        use crate::Cli;
-
         let args = ["badread", "simulate", "-r", "tests/data/test_ref_2.fasta", "-q", "1"];
         let Cli::Simulate(mut sim) = Cli::try_parse_from(args).unwrap() else { panic!() };
         for rates in [(0.0, 0.0, 100.0), (50.0, 100.0, 0.0)] {
@@ -769,6 +768,15 @@ mod tests {
     #[should_panic(expected = "could not parse quantity")]
     fn test_invalid_quantity() {
         get_target_size(10, "2T");
+    }
+
+    #[test]
+    #[should_panic(expected = "target read set size is zero")]
+    fn test_zero_target_before_depth_adjustment() {
+        let args = ["badread", "simulate", "-r", "tests/data/test_ref_1.fasta", "-l", "200,0",
+                    "-q", "0.00001x"];
+        let Cli::Simulate(sim) = Cli::try_parse_from(args).unwrap() else { panic!() };
+        simulate(sim);
     }
 
     #[test]
