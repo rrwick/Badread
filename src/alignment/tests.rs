@@ -28,6 +28,37 @@ fn test_tied_paths_and_gaps() {
 }
 
 #[test]
+fn test_tied_gaps_across_blocks() {
+    for n in [63, 64, 65, 127, 128, 129, 1000, 1024] {
+        let short = vec![b'A'; n];
+        let long = vec![b'A'; n + 1];
+        let mut expected = vec![b'='; n];
+        expected.push(b'I');
+        assert_eq!(align(&long, &short), expected);
+        expected[n] = b'D';
+        assert_eq!(align(&short, &long), expected);
+    }
+}
+
+#[test]
+fn test_widen_band_for_shifted_match() {
+    // The only long match is beyond the initial band. Exercise both direct
+    // traceback and recursive splitting, with and without a partial last block.
+    for n in [1000, 1024, 4096, 4097] {
+        let query: Vec<_> = (0..n).map(|i| (i / 32) as u8).collect();
+        let mut target = vec![255; 180];
+        target.extend_from_slice(&query[..n - 180]);
+        let mut expected = vec![b'D'; 180];
+        expected.resize(n, b'=');
+        expected.resize(n + 180, b'I');
+        assert_eq!(align(&query, &target), expected);
+        expected[..180].fill(b'I');
+        expected[n..].fill(b'D');
+        assert_eq!(align(&target, &query), expected);
+    }
+}
+
+#[test]
 fn test_word_boundaries_and_recursive_splits() {
     let mut cases = 0;
     let data = include_str!("../../tests/data/phase2.tsv");
