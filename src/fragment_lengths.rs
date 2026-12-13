@@ -30,8 +30,7 @@ pub struct FragmentLengths {
 
 impl FragmentLengths {
     pub fn new(text: &str) -> Self {
-        let values = parameters(text, "length", 2);
-        let (mean, stdev) = (values[0], values[1]);
+        let [mean, stdev] = parameters(text, "length");
         if mean <= MIN_MEAN_READ_LENGTH {
             quit_with_error(&format!("mean read length must be at least {MIN_MEAN_READ_LENGTH}"));
         }
@@ -133,6 +132,12 @@ mod tests {
                        / samples.len() as f64;
         assert!((mean - 3000.0).abs() < 120.0);
         assert!((variance.sqrt() - 2000.0).abs() < 120.0);
+    }
+
+    #[test]
+    #[should_panic(expected = "--length requires 2 comma-separated values")]
+    fn test_extra_length_parameter() {
+        FragmentLengths::new("500,100,20");
     }
 
     #[test]

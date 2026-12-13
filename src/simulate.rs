@@ -37,8 +37,8 @@ pub fn simulate(args: SimulateArgs) {
     check_settings(&args);
     let lengths = FragmentLengths::new(&args.length);
     let identities = Identities::new(&args.identity);
-    let glitches = parameters(&args.glitches, "glitches", 3);
-    if glitches.iter().take(3).any(|&x| x < 0.0) {
+    let glitches = parameters(&args.glitches, "glitches");
+    if glitches.iter().any(|&x| x < 0.0) {
         quit_with_error("--glitches must contain non-negative values");
     }
     let mut start = Adapter::new(&args.start_adapter, &args.start_adapter_seq, "start");
@@ -60,7 +60,7 @@ pub fn simulate(args: SimulateArgs) {
     let qscore_model = QScoreModel::new(&args.qscore_model);
     let contig_weights = get_ref_contig_weights(&refs);
 
-    print_glitch_summary(glitches[0], glitches[1], glitches[2]);
+    print_glitch_summary(glitches);
     start.build_sequence(&mut rng);
     end.build_sequence(&mut rng);
     start.print_summary("Start");
@@ -88,7 +88,7 @@ pub fn simulate(args: SimulateArgs) {
         junk_rate: args.junk_reads / 100.0,
         random_rate: args.random_reads / 100.0,
         chimera_rate: args.chimeras / 100.0,
-        glitches: [glitches[0], glitches[1], glitches[2]],
+        glitches,
     };
 
     let generate = |attempt| -> Result<Option<FastqRecord>, &'static str> {
@@ -569,18 +569,15 @@ struct Adapter {
 
 impl Adapter {
     fn new(settings: &str, sequence: &str, which: &str) -> Self {
-        let values = parameters(settings, &format!("{which}_adapter"), 2);
-        if values.len() != 2 {
-            quit_with_error("adapter parameters must be two comma-separated values between 0 and 1");
-        }
+        let [rate, amount] = parameters(settings, &format!("{which}_adapter"));
         let random_length = sequence.parse().ok();
         let sequence = sequence.to_ascii_uppercase().into_bytes();
         if random_length.is_none() && !only_acgt(&sequence) {
             quit_with_error(&format!("--{which}_adapter_seq must be a DNA sequence or a number"));
         }
         Self {
-            rate: values[0] / 100.0,
-            amount: values[1] / 100.0,
+            rate: rate / 100.0,
+            amount: amount / 100.0,
             sequence,
             random_length,
         }
@@ -626,7 +623,7 @@ impl Adapter {
 }
 
 
-fn print_glitch_summary(rate: f64, size: f64, skip: f64) {
+fn print_glitch_summary([rate, size, skip]: [f64; 3]) {
     if rate == 0.0 {
         eprintln!("\nReads will have no glitches");
     } else {

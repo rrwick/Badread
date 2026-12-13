@@ -14,7 +14,7 @@
 use rand::{Rng, RngExt};
 use rand_distr::{Beta, Normal};
 
-use crate::misc::{float_to_str, parameters, print_in_two_columns, quit_with_error, scientific};
+use crate::misc::{float_to_str, parse_values, print_in_two_columns, quit_with_error, scientific};
 use crate::quickhist::quickhist_beta;
 use crate::settings::{MIN_MEAN_READ_IDENTITY, MIN_MEAN_READ_QSCORE};
 
@@ -29,8 +29,7 @@ pub enum Identities {
 
 impl Identities {
     pub fn new(text: &str) -> Self {
-        let values = parameters(text, "identity", 2);
-        match *values.as_slice() {
+        match *parse_values(text, "identity").as_slice() {
             [mean, stdev] => {
                 if mean <= MIN_MEAN_READ_QSCORE {
                     quit_with_error(&format!("mean read identity must be at least {MIN_MEAN_READ_QSCORE}"));
@@ -65,7 +64,7 @@ impl Identities {
                 Self::Beta { mean: mean / 100.0, max: max / 100.0, stdev: stdev / 100.0,
                              a, b, distribution }
             }
-            _ => quit_with_error("could not parse --identity values"),
+            _ => quit_with_error("--identity requires 2 or 3 comma-separated values"),
         }
     }
 

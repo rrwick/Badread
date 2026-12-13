@@ -328,21 +328,30 @@ pub fn print_in_two_columns(left: [String; 3], right: [String; 3]) {
 }
 
 
-pub fn parameters(text: &str, option: &str, count: usize) -> Vec<f64> {
+pub fn parse_values(text: &str, option: &str) -> Vec<f64> {
     let invalid = || quit_with_error(&format!("could not parse --{option} values"));
-    let values: Vec<_> = text.split(',').map(|s| {
+    text.split(',').map(|s| {
         s.trim().parse::<f64>().ok().filter(|x| x.is_finite()).unwrap_or_else(invalid)
-    }).collect();
-    if values.len() < count {
-        invalid();
-    }
-    values
+    }).collect()
+}
+
+
+pub fn parameters<const N: usize>(text: &str, option: &str) -> [f64; N] {
+    parse_values(text, option).try_into().unwrap_or_else(|_| {
+        quit_with_error(&format!("--{option} requires {N} comma-separated values"))
+    })
 }
 
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[should_panic(expected = "--glitches requires 3 comma-separated values")]
+    fn test_extra_glitch_parameter() {
+        parameters::<3>("10000,25,25,5", "glitches");
+    }
 
     #[test]
     fn test_fasta_metadata_and_gzip() {
