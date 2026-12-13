@@ -73,9 +73,9 @@ struct SimulateArgs {
     #[arg(long, default_value = "nanopore2023", help_heading = "Simulation parameters")]
     qscore_model: String,
 
-    /// Random seed for deterministic output (default: different output each time)
+    /// Unsigned 64-bit seed for deterministic output (default: randomly chosen)
     #[arg(long, help_heading = "Simulation parameters")]
-    seed: Option<u32>,
+    seed: Option<u64>,
 
     /// Adapter parameters for read starts (rate and amount)
     #[arg(long, default_value = "90,60", help_heading = "Adapters")]

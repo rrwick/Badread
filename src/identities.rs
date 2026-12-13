@@ -11,9 +11,11 @@
 // details. You should have received a copy of the GNU General Public License along with Badread.
 // If not, see <http://www.gnu.org/licenses/>.
 
+use rand::{Rng, RngExt};
+use rand_distr::{Beta, Normal};
+
 use crate::misc::{float_to_str, parameters, print_in_two_columns, quit_with_error, scientific};
 use crate::quickhist::quickhist_beta;
-use crate::random::Random;
 use crate::settings::{MIN_MEAN_READ_IDENTITY, MIN_MEAN_READ_QSCORE};
 
 
@@ -21,8 +23,8 @@ use crate::settings::{MIN_MEAN_READ_IDENTITY, MIN_MEAN_READ_QSCORE};
 /// draw an identity from a scaled beta distribution, unless all reads have the same identity.
 pub enum Identities {
     Constant(f64),
-    Normal { mean: f64, stdev: f64 },
-    Beta { mean: f64, max: f64, stdev: f64, a: f64, b: f64 },
+    Normal(Normal<f64>),
+    Beta { mean: f64, max: f64, stdev: f64, a: f64, b: f64, distribution: Beta<f64> },
 }
 
 impl Identities {
@@ -36,7 +38,7 @@ impl Identities {
                 if stdev < 0.0 {
                     quit_with_error("read qscore stdev cannot be negative");
                 }
-                Self::Normal { mean, stdev }
+                Self::Normal(Normal::new(mean, stdev).unwrap())
             }
             [mean, max, stdev] => {
                 for (label, value) in [("mean", mean), ("max", max)] {
@@ -59,7 +61,9 @@ impl Identities {
                     return Self::Constant(mean / 100.0);
                 }
                 let (a, b) = beta_parameters(mean, stdev, max);
-                Self::Beta { mean: mean / 100.0, max: max / 100.0, stdev: stdev / 100.0, a, b }
+                let distribution = Beta::new(a, b).unwrap();
+                Self::Beta { mean: mean / 100.0, max: max / 100.0, stdev: stdev / 100.0,
+                             a, b, distribution }
             }
             _ => quit_with_error("could not parse --identity values"),
         }
@@ -70,15 +74,15 @@ impl Identities {
             Self::Constant(value) => {
                 eprintln!("\nUsing a constant read identity of {:?}%", value * 100.0)
             }
-            Self::Normal { mean, stdev: 0.0 } => {
-                eprintln!("\nUsing a constant read qscore of {mean:?}")
+            Self::Normal(normal) if normal.std_dev() == 0.0 => {
+                eprintln!("\nUsing a constant read qscore of {:?}", normal.mean())
             }
-            Self::Normal { mean, stdev } => {
+            Self::Normal(normal) => {
                 eprintln!("\nGenerating read qscores from a normal distribution:");
-                eprintln!("  mean  = {:>3}", float_to_str(mean));
-                eprintln!("  stdev = {:>3}", float_to_str(stdev));
+                eprintln!("  mean  = {:>3}", float_to_str(normal.mean()));
+                eprintln!("  stdev = {:>3}", float_to_str(normal.std_dev()));
             }
-            Self::Beta { mean, max, stdev, a, b } => {
+            Self::Beta { mean, max, stdev, a, b, .. } => {
                 eprintln!("\nGenerating read identities from a beta distribution:");
                 let left = [format!("  mean  = {:>3}%", float_to_str(mean * 100.0)),
                             format!("  max   = {:>3}%", float_to_str(max * 100.0)),
@@ -92,14 +96,18 @@ impl Identities {
         }
     }
 
-    pub fn get_identity(&self, rng: &mut Random) -> f64 {
+    pub fn get_identity(&self, rng: &mut impl Rng) -> f64 {
         loop {
             let identity = match *self {
                 Self::Constant(value) => value,
-                Self::Beta { max, a, b, .. } => max * rng.beta(a, b),
-                // Even a zero standard deviation consumes a normal draw in Python.
-                Self::Normal { mean, stdev } => {
-                    1.0 - 10.0_f64.powf(-rng.normal(mean, stdev) / 10.0)
+                Self::Beta { max, distribution, .. } => max * rng.sample(distribution),
+                Self::Normal(normal) => {
+                    let qscore = if normal.std_dev() == 0.0 {
+                        normal.mean()
+                    } else {
+                        rng.sample(normal)
+                    };
+                    1.0 - 10.0_f64.powf(-qscore / 10.0)
                 }
             };
             if (0.0..=1.0).contains(&identity) {
@@ -124,22 +132,34 @@ fn beta_parameters(mean: f64, stdev: f64, max: f64) -> (f64, f64) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::random::rng_for_stream;
 
     #[test]
     fn test_constant_modes_and_rng_state() {
-        let mut rng = Random::new(1);
-        let mut expected = Random::new(1);
+        let mut rng = rng_for_stream(1, 0);
         assert_eq!(Identities::new("91,91,3").get_identity(&mut rng), 0.91);
         assert_eq!(Identities::new("92,95,0").get_identity(&mut rng), 0.92);
         assert_eq!(Identities::new("20,0").get_identity(&mut rng), 0.99);
-        expected.normal(20.0, 0.0);
-        assert_eq!(rng.normal(0.0, 1.0), expected.normal(0.0, 1.0));
+        assert_eq!(rng.get_word_pos(), 0);
+    }
+
+    #[test]
+    fn test_normal_qscores() {
+        let identities = Identities::new("20,3");
+        let mut rng = rng_for_stream(42, 0);
+        let scores: Vec<_> = (0..10_000).map(|_| {
+            -10.0 * (1.0 - identities.get_identity(&mut rng)).log10()
+        }).collect();
+        let mean = scores.iter().sum::<f64>() / scores.len() as f64;
+        let variance = scores.iter().map(|x| (x - mean).powi(2)).sum::<f64>() / scores.len() as f64;
+        assert!((mean - 20.0).abs() < 0.2);
+        assert!((variance.sqrt() - 3.0).abs() < 0.2);
     }
 
     #[test]
     fn test_beta_distribution() {
         let identities = Identities::new("95,99,2.5");
-        let mut rng = Random::new(42);
+        let mut rng = rng_for_stream(42, 0);
         let samples: Vec<_> = (0..10_000).map(|_| identities.get_identity(&mut rng)).collect();
         assert!(samples.iter().all(|&x| (0.0..=0.99).contains(&x)));
         let mean = samples.iter().sum::<f64>() / samples.len() as f64;

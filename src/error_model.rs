@@ -12,6 +12,8 @@
 // If not, see <http://www.gnu.org/licenses/>.
 
 use indexmap::IndexMap;
+use rand::{Rng, RngExt};
+use rand::distr::weighted::WeightedIndex;
 use std::cmp::Reverse;
 use std::collections::HashMap;
 use std::fmt::Write as _;
@@ -20,7 +22,6 @@ use std::io::{self, Write};
 use crate::ErrorModelArgs;
 use crate::alignment::{AlignedSequences, align, training_alignments};
 use crate::misc::{ModelKind, get_random_base, model_entry, only_acgt, quit_with_error};
-use crate::random::{Random, Weights};
 
 
 pub fn error_model(args: ErrorModelArgs) {
@@ -104,7 +105,7 @@ pub struct ErrorModel {
 
 struct Distribution {
     alternatives: Vec<AlignedKmer>,
-    weights: Weights,
+    weights: WeightedIndex<f64>,
 }
 
 
@@ -162,14 +163,11 @@ impl ErrorModel {
             }
 
             // The probability missing after truncation belongs to a random change.
-            let remainder = 1.0 - probability_sum(&probs);
-            if !remainder.is_finite() {
-                invalid();
-            }
+            let remainder = 1.0 - probs.iter().sum::<f64>();
             if remainder > 0.0 {
                 probs.push(remainder);
             }
-            let weights = Weights::new(&probs);
+            let weights = WeightedIndex::new(probs).unwrap_or_else(|_| invalid());
             distributions.insert(kmer.to_vec(), Distribution { alternatives, weights });
         }
         if distributions.is_empty() {
@@ -181,17 +179,16 @@ impl ErrorModel {
     }
 
     /// None calls for a single random change, including unknown k-mers.
-    pub fn choose(&self, kmer: &[u8], rng: &mut Random) -> Option<&AlignedKmer> {
+    pub fn choose(&self, kmer: &[u8], rng: &mut impl Rng) -> Option<&AlignedKmer> {
         let distribution = self.distributions.get(kmer)?;
-        distribution.alternatives.get(rng.weighted_index(&distribution.weights))
+        distribution.alternatives.get(rng.sample(&distribution.weights))
     }
 }
 
 
-// The edit type precedes the position draw, even for a one-base k-mer.
-pub fn add_one_random_change(kmer: &[u8], rng: &mut Random) -> AlignedKmer {
-    let error_type = rng.index(3);
-    let pos = rng.index(kmer.len());
+pub fn add_one_random_change(kmer: &[u8], rng: &mut impl Rng) -> AlignedKmer {
+    let error_type = rng.random_range(0..3);
+    let pos = rng.random_range(0..kmer.len());
     let mut sequence = kmer.to_vec();
     let mut offsets: Vec<_> = (0..=kmer.len()).collect();
     match error_type {
@@ -201,7 +198,7 @@ pub fn add_one_random_change(kmer: &[u8], rng: &mut Random) -> AlignedKmer {
             }
         }
         1 => {
-            let after = rng.uniform() < 0.5;
+            let after = rng.random::<bool>();
             sequence.insert(pos + usize::from(after), get_random_base(rng));
             for offset in &mut offsets[pos + 1..] {
                 *offset += 1;
@@ -215,23 +212,6 @@ pub fn add_one_random_change(kmer: &[u8], rng: &mut Random) -> AlignedKmer {
         }
     }
     AlignedKmer { sequence, offsets }
-}
-
-
-// Python 3.12 sum() uses compensated addition. random.choices() separately
-// builds ordinary running totals, which are kept in Weights.
-fn probability_sum(probs: &[f64]) -> f64 {
-    let (mut total, mut correction) = (0.0_f64, 0.0);
-    for &value in probs {
-        let next = total + value;
-        correction += if total.abs() >= value.abs() {
-            (total - next) + value
-        } else {
-            (value - next) + total
-        };
-        total = next;
-    }
-    total + correction
 }
 
 
@@ -261,6 +241,7 @@ mod tests {
     use sha2::{Digest, Sha256};
 
     use super::*;
+    use crate::random::rng_for_stream;
 
     #[test]
     fn test_kmer_windows_span_indels() {
@@ -311,26 +292,29 @@ mod tests {
     }
 
     #[test]
-    fn test_seeded_random_changes() {
-        let mut rng = Random::new(27);
-        for expected in ["A|C|G|", "A|C||T", "A|CG|G|T", "A|C||T", "A|C|TG|T", "A|T|G|T"] {
+    fn test_random_changes() {
+        let mut rng = rng_for_stream(27, 0);
+        let mut counts = [0; 3];
+        for _ in 0..3000 {
             let alt = add_one_random_change(b"ACGT", &mut rng);
-            for (i, part) in expected.split('|').enumerate() {
-                assert_eq!(alt.base(i), part.as_bytes());
-            }
+            let changed = (0..4).filter(|&i| alt.base(i) != &b"ACGT"[i..i + 1]);
+            assert_eq!(changed.count(), 1);
+            counts[alt.sequence.len() - 3] += 1;
         }
+        // Deletions, substitutions and insertions are equally likely.
+        assert!(counts.iter().all(|&n| (850..1150).contains(&n)));
     }
 
     #[test]
     fn test_seeded_alternatives() {
-        for row in include_str!("../tests/data/models.tsv").lines() {
+        for row in include_str!("../tests/data/seeded_models.tsv").lines() {
             let fields: Vec<_> = row.split('\t').collect();
             let name = if fields[0] == "custom" { "tests/data/4-mer_error_model" } else { fields[0] };
             let model = ErrorModel::new(name);
             let mut kmers: Vec<_> = model.distributions.keys().collect();
             assert_eq!(kmers.len(), fields[1].parse::<usize>().unwrap());
             kmers.sort_unstable();
-            let mut rng = Random::new(42);
+            let mut rng = rng_for_stream(42, 0);
             let mut hash = Sha256::new();
             for kmer in kmers {
                 for _ in 0..3 {
@@ -384,7 +368,7 @@ mod tests {
         let trained = ErrorModel::new("tests/data/error_model");
         assert_eq!(trained.kmer_size, 4);
         assert_eq!(trained.distributions.len(), 256);
-        let mut rng = Random::new(42);
+        let mut rng = rng_for_stream(42, 0);
         assert_eq!(trained.choose(b"AAAA", &mut rng).unwrap().sequence, b"AAAA");
         assert!(trained.choose(b"NAAA", &mut rng).is_none());
         assert!(ErrorModel::new("random").choose(b"A", &mut rng).is_none());

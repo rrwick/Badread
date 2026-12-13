@@ -13,12 +13,11 @@
 
 use flate2::read::MultiGzDecoder;
 use indexmap::IndexMap;
+use rand::{Rng, RngExt};
 use std::collections::HashMap;
 use std::fs::File;
 use std::io::{BufRead, BufReader};
 use std::path::Path;
-
-use crate::random::Random;
 
 
 #[cfg(not(test))]
@@ -270,12 +269,12 @@ pub fn model_entry<'a, T: Default>(map: &'a mut IndexMap<Vec<u8>, T>, key: &[u8]
 }
 
 
-pub fn get_random_base(rng: &mut Random) -> u8 {
-    b"ACGT"[rng.index(4)]
+pub fn get_random_base(rng: &mut impl Rng) -> u8 {
+    b"ACGT"[rng.random_range(0..4)]
 }
 
 
-pub fn get_random_sequence(length: usize, rng: &mut Random) -> Vec<u8> {
+pub fn get_random_sequence(length: usize, rng: &mut impl Rng) -> Vec<u8> {
     (0..length).map(|_| get_random_base(rng)).collect()
 }
 

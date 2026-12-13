@@ -9,96 +9,42 @@
 // details. You should have received a copy of the GNU General Public License along with Badread.
 // If not, see <http://www.gnu.org/licenses/>.
 
-//! The simulation owns one random source. All compatibility state is private
-//! to this module. The caller controls draw order, including rejected reads.
+use rand::{SeedableRng, TryRng};
+use rand::rngs::{ChaCha12Rng, SysRng};
 
-mod legacy;
-mod mt;
-
-use legacy::Distributions;
-use mt::Mt19937;
+use crate::misc::quit_with_error;
 
 
-pub struct Random {
-    choices: Mt19937,
-    distributions: Distributions,
-}
-
-impl Random {
-    /// NumPy limits Badread's integer seeds to the unsigned 32-bit range.
-    pub fn new(seed: u32) -> Self {
-        Self { choices: Mt19937::python(seed), distributions: Distributions::new(seed) }
-    }
-
-    /// A uniform draw from [0, 1).
-    pub fn uniform(&mut self) -> f64 {
-        self.choices.uniform()
-    }
-
-    /// An index in 0..len, as used by choice() and inclusive randint(0, len-1).
-    pub fn index(&mut self, len: usize) -> usize {
-        assert!(len > 0);
-        // CPython uses len.bit_length(), even for powers of two and len == 1.
-        let bits = usize::BITS - len.leading_zeros();
-        loop {
-            let value = self.choices.bits(bits) as usize;
-            if value < len {
-                return value;
-            }
-        }
-    }
-
-    /// Select an index, preserving the original order and probability boundaries.
-    pub fn weighted_index(&mut self, weights: &Weights) -> usize {
-        let (total, cutoffs) = weights.0.split_last().unwrap();
-        let sample = self.uniform() * total;
-        cutoffs.partition_point(|&end| end <= sample)
-    }
-
-    /// The full 128-bit integer for the read name, without UUID version bits.
-    pub fn read_id(&mut self) -> u128 {
-        self.choices.bits(128)
-    }
-
-    pub fn normal(&mut self, mean: f64, stdev: f64) -> f64 {
-        assert!(stdev >= 0.0);
-        stdev.mul_add(self.distributions.normal(), mean)
-    }
-
-    pub fn gamma(&mut self, shape: f64, scale: f64) -> f64 {
-        assert!(shape >= 0.0 && scale >= 0.0);
-        scale * self.distributions.gamma(shape)
-    }
-
-    pub fn beta(&mut self, a: f64, b: f64) -> f64 {
-        assert!(a > 0.0 && b > 0.0);
-        self.distributions.beta(a, b)
-    }
-
-    pub fn geometric(&mut self, p: f64) -> usize {
-        assert!(p > 0.0 && p <= 1.0);
-        self.distributions.geometric(p)
-    }
+pub fn random_seed() -> u64 {
+    SysRng.try_next_u64().unwrap_or_else(|e| {
+        quit_with_error(&format!("could not get a random seed: {e}"))
+    })
 }
 
 
-/// A reusable table for repeated choices with the same relative weights.
-pub struct Weights(Vec<f64>);
-
-impl Weights {
-    pub fn new(weights: &[f64]) -> Self {
-        let mut total = 0.0;
-        let mut cumulative = Vec::with_capacity(weights.len());
-        for &weight in weights {
-            assert!(weight >= 0.0);
-            total += weight;
-            cumulative.push(total);
-        }
-        assert!(total.is_finite() && total > 0.0);
-        Self(cumulative)
-    }
+/// Stream zero is for setup. Each read attempt has its own stream, so it can be generated
+/// in any order without depending on the draws made by earlier attempts.
+pub fn rng_for_stream(seed: u64, stream: u64) -> ChaCha12Rng {
+    let mut rng = ChaCha12Rng::seed_from_u64(seed);
+    rng.set_stream(stream);
+    rng
 }
 
 
 #[cfg(test)]
-mod tests;
+mod tests {
+    use rand::RngExt;
+
+    use super::*;
+
+    #[test]
+    fn test_independent_streams() {
+        let draw = |stream| rng_for_stream(42, stream).random::<u128>();
+        let expected = [draw(0), draw(1), draw(2)];
+        assert_ne!(expected[0], expected[1]);
+        assert_ne!(expected[1], expected[2]);
+        for stream in [2, 0, 1, 2] {
+            assert_eq!(draw(stream), expected[stream as usize]);
+        }
+    }
+}

@@ -11,11 +11,12 @@
 // details. You should have received a copy of the GNU General Public License along with Badread.
 // If not, see <http://www.gnu.org/licenses/>.
 
+use rand::{Rng, RngExt};
+use rand_distr::Gamma;
 use statrs::function::gamma::gamma_lr;
 
 use crate::misc::{float_to_str, parameters, print_in_two_columns, quit_with_error, scientific};
 use crate::quickhist::quickhist_gamma;
-use crate::random::Random;
 use crate::settings::MIN_MEAN_READ_LENGTH;
 
 
@@ -24,6 +25,7 @@ pub struct FragmentLengths {
     stdev: f64,
     shape: f64,
     scale: f64,
+    gamma: Option<Gamma<f64>>,
 }
 
 impl FragmentLengths {
@@ -44,7 +46,8 @@ impl FragmentLengths {
                            scale <= 0.0 || !scale.is_finite()) {
             quit_with_error("invalid gamma parameters for fragment length distribution");
         }
-        Self { mean, stdev, shape, scale }
+        let gamma = (stdev > 0.0).then(|| Gamma::new(shape, scale).unwrap());
+        Self { mean, stdev, shape, scale, gamma }
     }
 
     pub fn print_summary(&self) {
@@ -65,12 +68,8 @@ impl FragmentLengths {
         quickhist_gamma(self.shape, rate, n50);
     }
 
-    pub fn get_fragment_length(&self, rng: &mut Random) -> usize {
-        let length = if self.stdev == 0.0 {
-            self.mean
-        } else {
-            rng.gamma(self.shape, self.scale)
-        };
+    pub fn get_fragment_length(&self, rng: &mut impl Rng) -> usize {
+        let length = self.gamma.map_or(self.mean, |gamma| rng.sample(gamma));
         (length.round_ties_even() as usize).max(1)
     }
 }
@@ -102,12 +101,13 @@ fn find_n50(shape: f64, rate: f64) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::random::rng_for_stream;
 
     #[test]
     fn test_constant_does_not_consume_draws() {
-        let mut rng = Random::new(7);
+        let mut rng = rng_for_stream(7, 0);
         assert_eq!(FragmentLengths::new("1000.5,0").get_fragment_length(&mut rng), 1000);
-        assert_eq!(rng.normal(0.0, 1.0), Random::new(7).normal(0.0, 1.0));
+        assert_eq!(rng.get_word_pos(), 0);
     }
 
     #[test]
@@ -115,11 +115,24 @@ mod tests {
         let lengths = FragmentLengths::new("3000,2000");
         assert_eq!(lengths.shape, 2.25);
         assert_eq!(lengths.scale, 4000.0 / 3.0);
-        let mut rng = Random::new(7);
+        let mut rng = rng_for_stream(7, 0);
         let short = FragmentLengths::new("101,1000");
         for _ in 0..100 {
             assert!(short.get_fragment_length(&mut rng) >= 1);
         }
+    }
+
+    #[test]
+    fn test_gamma_distribution() {
+        let lengths = FragmentLengths::new("3000,2000");
+        let mut rng = rng_for_stream(7, 0);
+        let samples: Vec<_> = (0..10_000).map(|_| lengths.get_fragment_length(&mut rng) as f64)
+                                         .collect();
+        let mean = samples.iter().sum::<f64>() / samples.len() as f64;
+        let variance = samples.iter().map(|x| (x - mean).powi(2)).sum::<f64>()
+                       / samples.len() as f64;
+        assert!((mean - 3000.0).abs() < 120.0);
+        assert!((variance.sqrt() - 2000.0).abs() < 120.0);
     }
 
     #[test]

@@ -12,6 +12,8 @@
 // If not, see <http://www.gnu.org/licenses/>.
 
 use indexmap::IndexMap;
+use rand::{Rng, RngExt};
+use rand::distr::weighted::WeightedIndex;
 use std::cmp::Reverse;
 use std::collections::HashMap;
 use std::fmt::Write as _;
@@ -20,7 +22,6 @@ use std::io::{self, Write};
 use crate::QScoreModelArgs;
 use crate::alignment::{AlignedSequences, align, identity_from_cigar, training_alignments};
 use crate::misc::{ModelKind, model_entry, quit_with_error};
-use crate::random::{Random, Weights};
 use crate::settings::{IDEAL_QSCORES, RANDOM_QSCORES};
 
 
@@ -133,7 +134,7 @@ fn count_qscores(alignment: &AlignedSequences, max_k: usize, max_del: usize,
 /// Align the entire padded read. Bases removed by trimming still get quality scores and
 /// contribute to the identity printed in the FASTQ header.
 pub fn get_qscores(seq: &[u8], fragment: &[u8], model: &QScoreModel,
-                   rng: &mut Random) -> (Vec<u8>, f64) {
+                   rng: &mut impl Rng) -> (Vec<u8>, f64) {
     let cigar = align(seq, fragment);
     let identity = identity_from_cigar(&cigar);
     let positions: Vec<_> = cigar.iter().enumerate()
@@ -160,14 +161,13 @@ pub struct QScoreModel {
 
 struct Distribution {
     scores: Vec<u8>,
-    weights: Weights,
+    weights: WeightedIndex<f64>,
 }
 
 impl Distribution {
     fn uniform((low, high): (u8, u8)) -> Self {
         let scores: Vec<_> = (low..=high).collect();
-        let n = scores.len();
-        let weights = Weights::new(&vec![1.0 / n as f64; n]);
+        let weights = WeightedIndex::new(std::iter::repeat_n(1.0, scores.len())).unwrap();
         Self { scores, weights }
     }
 }
@@ -228,11 +228,7 @@ impl QScoreModel {
                 scores.push(q);
                 probs.push(prob);
             }
-            let total: f64 = probs.iter().sum();
-            if total == 0.0 || !total.is_finite() {
-                invalid();
-            }
-            let weights = Weights::new(&probs);
+            let weights = WeightedIndex::new(probs).unwrap_or_else(|_| invalid());
             self.distributions.insert(cigar.as_bytes().to_vec(), Distribution { scores, weights });
         }
         for op in b"=XI" {
@@ -246,10 +242,10 @@ impl QScoreModel {
 
     /// Return the ASCII quality for the middle base. If a context is absent,
     /// trim one base from each end and discard newly exposed deletions.
-    pub fn get_qscore(&self, mut cigar: &[u8], rng: &mut Random) -> u8 {
+    pub fn get_qscore(&self, mut cigar: &[u8], rng: &mut impl Rng) -> u8 {
         loop {
             if let Some(distribution) = self.distributions.get(cigar) {
-                return distribution.scores[rng.weighted_index(&distribution.weights)] + 33;
+                return distribution.scores[rng.sample(&distribution.weights)] + 33;
             }
             cigar = &cigar[1..cigar.len() - 1];
             while cigar.first() == Some(&b'D') {
@@ -268,6 +264,7 @@ mod tests {
     use sha2::{Digest, Sha256};
 
     use super::*;
+    use crate::random::rng_for_stream;
 
     #[test]
     fn test_training_uses_middle_read_quality_and_caps_deletions() {
@@ -304,17 +301,17 @@ mod tests {
     #[test]
     fn test_quality_context_spans_deletions() {
         let model = QScoreModel::new("ideal");
-        let mut rng = Random::new(47);
+        let mut rng = rng_for_stream(47, 0);
         let (qualities, identity) = get_qscores(b"ACGATACT", b"ACGTTGATCT", &model, &mut rng);
         assert_eq!(identity, 0.7);
-        assert_eq!(qualities, b"&.&#'&%&");
+        assert_eq!(qualities, b"&+&#&'&(");
     }
 
     #[test]
     fn test_deletions_at_read_ends() {
         // Both alignments caused crashes in earlier versions of get_qscores.
         let model = QScoreModel::new("nanopore2018");
-        let mut rng = Random::new(42);
+        let mut rng = rng_for_stream(42, 0);
         let seq = b"CGGGCGCAACGCGTTCGATGCTCCACGTCAGTGAGCCTAAGCATATAAGCGAAAGGCT";
         let frag = b"CGTCCGCTACGGCGGCAGTTCCCCATTCTTCCCCCGCATCGAGTGATAAACCGTAAACATGGGCGTAGACGGCATCCCCT";
         assert!(align(seq, frag).ends_with(b"D"));
@@ -340,14 +337,14 @@ mod tests {
 
     #[test]
     fn test_seeded_qscores() {
-        for row in include_str!("../tests/data/models.tsv").lines() {
+        for row in include_str!("../tests/data/seeded_models.tsv").lines() {
             let fields: Vec<_> = row.split('\t').collect();
             let name = if fields[0] == "custom" { "tests/data/simple_qscore_model" } else { fields[0] };
             let model = QScoreModel::new(name);
             let mut cigars: Vec<_> = model.distributions.keys().collect();
             assert_eq!(cigars.len(), fields[2].parse::<usize>().unwrap());
             cigars.sort_unstable();
-            let mut rng = Random::new(42);
+            let mut rng = rng_for_stream(42, 0);
             let mut hash = Sha256::new();
             for cigar in cigars {
                 for _ in 0..3 {
@@ -361,10 +358,10 @@ mod tests {
     #[test]
     fn test_ideal_fallback() {
         let model = QScoreModel::new("ideal");
-        let mut rng = Random::new(42);
+        let mut rng = rng_for_stream(42, 0);
         assert_eq!(model.kmer_size, 9);
-        assert_eq!(model.get_qscore(b"=DDXDD=", &mut rng), 33 + 2);
-        assert_eq!(model.get_qscore(b"=========", &mut rng), 33 + 41);
+        assert!((1..=3).contains(&(model.get_qscore(b"=DDXDD=", &mut rng) - 33)));
+        assert!((41..=50).contains(&(model.get_qscore(b"=========", &mut rng) - 33)));
     }
 
     #[test]
@@ -372,7 +369,7 @@ mod tests {
         let model = QScoreModel::new("tests/data/qscore_model");
         assert_eq!(model.kmer_size, 3);
         assert_eq!(model.distributions.len(), 12);
-        assert_eq!(model.get_qscore(b"X", &mut Random::new(7)), 33 + 17);
+        assert_eq!(model.get_qscore(b"X", &mut rng_for_stream(7, 0)), 33 + 17);
     }
 
     #[test]

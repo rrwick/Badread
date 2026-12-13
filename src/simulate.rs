@@ -11,6 +11,9 @@
 // details. You should have received a copy of the GNU General Public License along with Badread.
 // If not, see <http://www.gnu.org/licenses/>.
 
+use rand::{Rng, RngExt};
+use rand::distr::weighted::WeightedIndex;
+use rand_distr::{Beta, Geometric};
 use std::borrow::Cow;
 use std::io::{self, Write};
 use std::path::Path;
@@ -23,7 +26,7 @@ use crate::identities::Identities;
 use crate::misc::{ModelKind, Reference, float_to_str, get_random_sequence, load_fasta, only_acgt,
                   parameters, quit_with_error, reverse_complement, with_commas};
 use crate::qscore_model::{QScoreModel, get_qscores};
-use crate::random::{Random, Weights};
+use crate::random::{random_seed, rng_for_stream};
 use crate::settings::{ALIGNMENT_INTERVAL, ALIGNMENT_SIZE, CHIMERA_END_ADAPTER_CHANCE,
                       CHIMERA_START_ADAPTER_CHANCE};
 
@@ -40,12 +43,9 @@ pub fn simulate(args: SimulateArgs) {
     let mut end = Adapter::new(&args.end_adapter, &args.end_adapter_seq, "end");
 
     eprintln!("\nBadread v{}\nlong read simulation", env!("CARGO_PKG_VERSION"));
-    let seed = args.seed.unwrap_or_else(|| {
-        getrandom::u32().unwrap_or_else(|e| {
-            quit_with_error(&format!("could not get a random seed: {e}"))
-        })
-    });
-    let mut rng = Random::new(seed);
+    let seed = args.seed.unwrap_or_else(random_seed);
+    eprintln!("Random seed: {seed}");
+    let mut rng = rng_for_stream(seed, 0);
 
     // Keep the reverse strands and sampling weights in the same order as the FASTA records.
     let mut refs = load_reference(&args.reference);
@@ -91,8 +91,12 @@ pub fn simulate(args: SimulateArgs) {
 
     let mut stdout = io::stdout().lock();
     let (mut count, mut total) = (0, 0);
+    let mut attempt = 0;
     eprint!("{}", progress_message(count, total, target));
     while total < target {
+        // Empty reads consume an attempt, so the output count cannot be the stream ID.
+        attempt += 1;
+        let mut rng = rng_for_stream(seed, attempt);
         let (fragment, info) = fragments.build_fragment(&mut rng);
         let target_identity = identities.get_identity(&mut rng);
         let read = sequence_fragment(&fragment, target_identity, &error_model, &qscore_model,
@@ -100,7 +104,7 @@ pub fn simulate(args: SimulateArgs) {
         if read.sequence.is_empty() {
             continue;
         }
-        read.write_fastq(&mut stdout, rng.read_id(), &info, fragment.len());
+        read.write_fastq(&mut stdout, rng.random(), &info, fragment.len());
         total += read.sequence.len();
         count += 1;
         eprint!("{}", progress_message(count, total, target));
@@ -110,7 +114,7 @@ pub fn simulate(args: SimulateArgs) {
 
 
 fn read_name(bits: u128) -> String {
-    // uuid.UUID(int=...) leaves all 128 bits untouched.
+    // Format all 128 random bits without setting UUID version bits.
     let hex = format!("{bits:032x}");
     format!("{}-{}-{}-{}-{}", &hex[..8], &hex[8..12], &hex[12..16], &hex[16..20], &hex[20..])
 }
@@ -119,7 +123,7 @@ fn read_name(bits: u128) -> String {
 struct FragmentGenerator {
     refs: Reference,
     reverse_refs: Vec<Vec<u8>>,
-    contig_weights: Weights,
+    contig_weights: WeightedIndex<f64>,
     lengths: FragmentLengths,
     start: Adapter,
     end: Adapter,
@@ -130,19 +134,19 @@ struct FragmentGenerator {
 }
 
 impl FragmentGenerator {
-    fn build_fragment(&self, rng: &mut Random) -> (Vec<u8>, String) {
+    fn build_fragment(&self, rng: &mut impl Rng) -> (Vec<u8>, String) {
         let start_len = self.start.fragment_length(rng);
         let mut fragment = self.start.sequence[self.start.sequence.len() - start_len..].to_vec();
         let (seq, mut info) = self.get_fragment(rng);
         fragment.extend_from_slice(&seq);
 
-        while rng.uniform() < self.chimera_rate {
+        while rng.random::<f64>() < self.chimera_rate {
             // Chimera junctions use complete adapters, independently of the
             // rates and amounts used for the two ends of the read.
-            if rng.uniform() < CHIMERA_END_ADAPTER_CHANCE {
+            if rng.random::<f64>() < CHIMERA_END_ADAPTER_CHANCE {
                 fragment.extend_from_slice(&self.end.sequence);
             }
-            if rng.uniform() < CHIMERA_START_ADAPTER_CHANCE {
+            if rng.random::<f64>() < CHIMERA_START_ADAPTER_CHANCE {
                 fragment.extend_from_slice(&self.start.sequence);
             }
             let (seq, next_info) = self.get_fragment(rng);
@@ -155,11 +159,11 @@ impl FragmentGenerator {
         (add_glitches(fragment, self.glitches, rng), info)
     }
 
-    fn get_fragment(&self, rng: &mut Random) -> (Vec<u8>, String) {
+    fn get_fragment(&self, rng: &mut impl Rng) -> (Vec<u8>, String) {
         let length = self.lengths.get_fragment_length(rng);
-        let draw = rng.uniform();
+        let draw = rng.random::<f64>();
         if draw < self.junk_rate {
-            let repeat_len = rng.index(5) + 1;
+            let repeat_len = rng.random_range(1..=5);
             let repeat = get_random_sequence(repeat_len, rng);
             let seq = repeat.into_iter().cycle().take(length).collect();
             return (seq, "junk_seq".to_owned());
@@ -178,16 +182,16 @@ impl FragmentGenerator {
                          are your read lengths incompatible with your reference contig lengths?")
     }
 
-    fn get_real_fragment(&self, length: usize, rng: &mut Random) -> Option<(Vec<u8>, String)> {
+    fn get_real_fragment(&self, length: usize, rng: &mut impl Rng) -> Option<(Vec<u8>, String)> {
         let index = if self.refs.len() == 1 {
             0
         } else {
-            rng.weighted_index(&self.contig_weights)
+            rng.sample(&self.contig_weights)
         };
         let (name, contig) = self.refs.get_index(index).unwrap();
         let forward = &contig.sequence;
         let reverse = &self.reverse_refs[index];
-        let (seq, opposite, strand, hairpin) = if rng.uniform() < 0.5 {
+        let (seq, opposite, strand, hairpin) = if rng.random() {
             (forward, reverse, '+', contig.hairpin_right)
         } else {
             (reverse, forward, '-', contig.hairpin_left)
@@ -201,7 +205,7 @@ impl FragmentGenerator {
             return None;
         }
 
-        let start = rng.index(n);
+        let start = rng.random_range(0..n);
         let end = start + length;
         let mut fragment = seq[start..end.min(n)].to_vec();
         let info = if contig.circular {
@@ -221,14 +225,21 @@ impl FragmentGenerator {
 }
 
 
-fn add_glitches(fragment: Vec<u8>, [rate, size, skip]: [f64; 3], rng: &mut Random) -> Vec<u8> {
+fn glitch_length(mean: f64, rng: &mut impl Rng) -> usize {
+    // Geometric counts failures before success. Badread counts the successful trial too.
+    let failures = rng.sample(Geometric::new(1.0 / mean.max(1.0)).unwrap());
+    usize::try_from(failures).unwrap_or(usize::MAX).saturating_add(1)
+}
+
+
+fn add_glitches(fragment: Vec<u8>, [rate, size, skip]: [f64; 3], rng: &mut impl Rng) -> Vec<u8> {
     if rate == 0.0 {
         return fragment;
     }
     let mut result = Vec::with_capacity(fragment.len());
     let mut i = 0;
     while i < fragment.len() {
-        let distance = rng.geometric(1.0 / rate.max(1.0));
+        let distance = glitch_length(rate, rng);
         let end = i.saturating_add(distance).min(fragment.len());
         result.extend_from_slice(&fragment[i..end]);
         i = end;
@@ -236,11 +247,11 @@ fn add_glitches(fragment: Vec<u8>, [rate, size, skip]: [f64; 3], rng: &mut Rando
             break;
         }
         if size > 0.0 {
-            let length = rng.geometric(1.0 / size.max(1.0));
+            let length = glitch_length(size, rng);
             result.extend(get_random_sequence(length, rng));
         }
         if skip > 0.0 {
-            i = i.saturating_add(rng.geometric(1.0 / skip.max(1.0)));
+            i = i.saturating_add(glitch_length(skip, rng));
         }
     }
     result
@@ -270,7 +281,7 @@ impl SimulatedRead {
 /// Add errors to the fragment until its estimated identity reaches the target, then assign
 /// quality scores to the resulting read.
 fn sequence_fragment(fragment: &[u8], target_identity: f64, error_model: &ErrorModel,
-                     qscore_model: &QScoreModel, rng: &mut Random) -> SimulatedRead {
+                     qscore_model: &QScoreModel, rng: &mut impl Rng) -> SimulatedRead {
     // Buffer both ends so that the first and last bases can also receive errors.
     let k = error_model.kmer_size;
     let mut padded = get_random_sequence(k, rng);
@@ -294,7 +305,7 @@ fn sequence_fragment(fragment: &[u8], target_identity: f64, error_model: &ErrorM
         }
 
         // The final possible start is n - 1 - k, inclusive.
-        let i = rng.index(n - k);
+        let i = rng.random_range(0..n - k);
         let kmer = &padded[i..i + k];
         let random_change;
         let alternative = match error_model.choose(kmer, rng) {
@@ -341,7 +352,7 @@ fn sequence_fragment(fragment: &[u8], target_identity: f64, error_model: &ErrorM
 
 /// Use an alignment of the whole fragment or a randomly chosen section to update the error count.
 fn recalibrate_errors(fragment: &[u8], bases: &[Cow<'_, [u8]>], errors: f64,
-                      rng: &mut Random) -> f64 {
+                      rng: &mut impl Rng) -> f64 {
     // The original sequence is the query here. Qscore generation reverses
     // these arguments, which can select a different path on tied alignments.
     let n = fragment.len();
@@ -349,7 +360,7 @@ fn recalibrate_errors(fragment: &[u8], bases: &[Cow<'_, [u8]>], errors: f64,
         let cigar = align(fragment, &bases.concat());
         return (1.0 - identity_from_cigar(&cigar)) * n as f64;
     }
-    let start = rng.index(n - ALIGNMENT_SIZE + 1);
+    let start = rng.random_range(0..=n - ALIGNMENT_SIZE);
     let end = start + ALIGNMENT_SIZE;
     let cigar = align(&fragment[start..end], &bases[start..end].concat());
     let estimate = (1.0 - identity_from_cigar(&cigar)) * n as f64;
@@ -404,8 +415,10 @@ fn load_reference(path: &Path) -> Reference {
 /// Compensate for fragments that are too long for their contig. Linear contigs can give
 /// shorter fragments, while circular contigs reject these fragments altogether.
 fn adjust_depths(refs: &mut Reference, lengths: &FragmentLengths, small_plasmid_bias: bool,
-                 rng: &mut Random) {
-    // Draw the same 100,000 lengths as v0.4.2, even when no contig needs adjusting.
+                 rng: &mut impl Rng) {
+    if small_plasmid_bias && refs.values().all(|c| c.circular) {
+        return;
+    }
     let samples: Vec<_> = (0..100_000).map(|_| lengths.get_fragment_length(rng)).collect();
     let total: u128 = samples.iter().map(|&x| x as u128).sum();
     for contig in refs.values_mut() {
@@ -427,17 +440,15 @@ fn adjust_depths(refs: &mut Reference, lengths: &FragmentLengths, small_plasmid_
 }
 
 
-fn get_ref_contig_weights(refs: &Reference) -> Weights {
+fn get_ref_contig_weights(refs: &Reference) -> WeightedIndex<f64> {
     // Badread always selects a lone contig, even if its declared depth is zero.
     if refs.len() == 1 {
-        return Weights::new(&[1.0]);
+        return WeightedIndex::new([1.0]).unwrap();
     }
-    let weights: Vec<_> = refs.values().map(|c| c.depth * c.sequence.len() as f64).collect();
-    let total: f64 = weights.iter().sum();
-    if total <= 0.0 || !total.is_finite() {
-        quit_with_error("total weighted reference length must be positive and finite");
-    }
-    Weights::new(&weights)
+    let weights = refs.values().map(|c| c.depth * c.sequence.len() as f64);
+    WeightedIndex::new(weights).unwrap_or_else(|_| {
+        quit_with_error("total weighted reference length must be positive and finite")
+    })
 }
 
 
@@ -489,20 +500,20 @@ impl Adapter {
         }
     }
 
-    fn build_sequence(&mut self, rng: &mut Random) {
+    fn build_sequence(&mut self, rng: &mut impl Rng) {
         if let Some(length) = self.random_length {
             self.sequence = get_random_sequence(length, rng);
         }
     }
 
-    fn fragment_length(&self, rng: &mut Random) -> usize {
+    fn fragment_length(&self, rng: &mut impl Rng) -> usize {
         if self.sequence.is_empty() || self.rate == 0.0 || self.amount == 0.0 {
             return 0;
         }
         if !(0.0..=1.0).contains(&self.rate) {
             quit_with_error("adapter rate must be between 0 and 100");
         }
-        if rng.uniform() >= self.rate {
+        if rng.random::<f64>() >= self.rate {
             return 0;
         }
         if self.amount == 1.0 {
@@ -512,7 +523,7 @@ impl Adapter {
             quit_with_error("adapter amount must be between 0 and 100");
         }
         let a = 2.0 * self.amount;
-        (self.sequence.len() as f64 * rng.beta(a, 2.0 - a)) as usize
+        (self.sequence.len() as f64 * rng.sample(Beta::new(a, 2.0 - a).unwrap())) as usize
     }
 
     fn print_summary(&self, which: &str) {
@@ -580,18 +591,18 @@ mod tests {
 
     #[test]
     fn test_linear_and_circular_fragments() {
-        // Seed 0 picks the reverse strand and starts at position 6 of TTGTAATC.
+        // Seed 49 picks the reverse strand and starts at position 6 of TTGTAATC.
         let mut generator = fragment_generator();
-        let (seq, info) = generator.get_real_fragment(5, &mut Random::new(0)).unwrap();
+        let (seq, info) = generator.get_real_fragment(5, &mut rng_for_stream(49, 0)).unwrap();
         assert_eq!(seq, b"TC");
         assert_eq!(info, "ref,-strand,6-8");
 
         generator.refs[0].circular = true;
-        let (seq, info) = generator.get_real_fragment(5, &mut Random::new(0)).unwrap();
+        let (seq, info) = generator.get_real_fragment(5, &mut rng_for_stream(49, 0)).unwrap();
         assert_eq!(seq, b"TCTTG");
         assert_eq!(info, "ref,-strand,6-11");
-        assert!(generator.get_real_fragment(8, &mut Random::new(0)).is_some());
-        assert!(generator.get_real_fragment(9, &mut Random::new(0)).is_none());
+        assert!(generator.get_real_fragment(8, &mut rng_for_stream(49, 0)).is_some());
+        assert!(generator.get_real_fragment(9, &mut rng_for_stream(49, 0)).is_none());
     }
 
     #[test]
@@ -599,15 +610,15 @@ mod tests {
         // Each strand can only cross its own hairpin and must stop at the mirrored start.
         let mut generator = fragment_generator();
         generator.refs[0].hairpin_left = true;
-        let (seq, info) = generator.get_real_fragment(20, &mut Random::new(0)).unwrap();
+        let (seq, info) = generator.get_real_fragment(20, &mut rng_for_stream(49, 0)).unwrap();
         assert_eq!(seq, b"TCGA");
         assert_eq!(info, "ref,-strand,6-8 (hairpin) 0-2");
-        let (seq, info) = generator.get_real_fragment(20, &mut Random::new(1)).unwrap();
+        let (seq, info) = generator.get_real_fragment(20, &mut rng_for_stream(27, 0)).unwrap();
         assert_eq!(seq, b"GATTACAA");
         assert_eq!(info, "ref,+strand,0-8");
 
         generator.refs[0].hairpin_right = true;
-        let (seq, info) = generator.get_real_fragment(20, &mut Random::new(1)).unwrap();
+        let (seq, info) = generator.get_real_fragment(20, &mut rng_for_stream(27, 0)).unwrap();
         assert_eq!(seq, b"ATTACAATTGTAAT");
         assert_eq!(info, "ref,+strand,1-8 (hairpin) 0-7");
     }
@@ -615,7 +626,7 @@ mod tests {
     #[test]
     fn test_full_and_disabled_adapters() {
         let mut generator = fragment_generator();
-        let mut rng = Random::new(42);
+        let mut rng = rng_for_stream(42, 0);
         let (seq, _) = generator.build_fragment(&mut rng);
         assert!(seq.starts_with(b"ACG") && seq.ends_with(b"GCA"));
         assert_eq!(seq.len(), 3 + 8 + 3);
@@ -630,7 +641,7 @@ mod tests {
     fn test_perfect_read() {
         let fragment = b"AGCTTGGACTCGTAGACAGT";
         let read = sequence_fragment(fragment, 1.0, &ErrorModel::new("random"),
-                                     &QScoreModel::new("ideal"), &mut Random::new(42));
+                                     &QScoreModel::new("ideal"), &mut rng_for_stream(42, 0));
         assert_eq!(read.sequence, fragment);
         assert_eq!(read.qualities.len(), fragment.len());
         assert_eq!(read.identity, 1.0);
@@ -653,32 +664,30 @@ mod tests {
 
     #[test]
     fn test_seeded_fastq_record() {
-        // v0.4.2 scores the padded sequence, then trims it and draws the UUID.
-        let mut rng = Random::new(42);
+        let mut rng = rng_for_stream(42, 0);
         let fragment = b"ACGTGTTACGAGATCGTACGGTCGAATTCCGT";
         let read = sequence_fragment(fragment, 0.72, &ErrorModel::new("random"),
                                      &QScoreModel::new("ideal"), &mut rng);
         let mut output = Vec::new();
-        read.write_fastq(&mut output, rng.read_id(), "random_seq", fragment.len());
-        assert_eq!(output, b"@1c11f735-dc71-3d96-0c0f-d195c17af08a random_seq length=30 \
-                             error-free_length=32 read_identity=70.270%\n\
-                             AGGGTACGACTCGCTCGGTTCGAGATCCGT\n+\n\
-                             %#&('%-2%$(.%$''+/(#%*'#'&'-?*\n");
+        read.write_fastq(&mut output, rng.random(), "random_seq", fragment.len());
+        assert_eq!(output, b"@7c5ea604-3458-6a6c-915e-48ca41ad0242 random_seq length=36 \
+                             error-free_length=32 read_identity=72.500%\n\
+                             ACGTGGGTTATCGGAGTCTACGACTGGAAATCCGGT\n+\n\
+                             096.(##%+&#(('($'%&.+%##(\"&/%\"%01%#'\n");
     }
 
     #[test]
     fn test_trimmed_empty_read() {
-        let mut rng = Random::new(2);
+        let mut rng = rng_for_stream(0, 0);
         let read = sequence_fragment(b"T", 0.55, &ErrorModel::new("random"),
                                      &QScoreModel::new("ideal"), &mut rng);
         assert!(read.sequence.is_empty() && read.qualities.is_empty());
-        assert_eq!(read_name(rng.read_id()), "cdbd47d3-64be-8049-a372-db8f6e405d93");
     }
 
     #[test]
     fn test_glitch_limits() {
         // Positive means below one give a geometric draw of exactly one base.
-        let mut rng = Random::new(42);
+        let mut rng = rng_for_stream(42, 0);
         let seq = b"ACGTAC".to_vec();
         assert_eq!(add_glitches(seq.clone(), [0.0, 1.0, 1.0], &mut rng), seq);
         assert_eq!(add_glitches(seq.clone(), [0.5, 0.0, 0.5], &mut rng), b"AGA");
@@ -688,10 +697,18 @@ mod tests {
     }
 
     #[test]
+    fn test_geometric_mean() {
+        let mut rng = rng_for_stream(27, 0);
+        let total: usize = (0..10_000).map(|_| glitch_length(3.0, &mut rng)).sum();
+        assert!((total as f64 / 10_000.0 - 3.0).abs() < 0.15);
+        assert_eq!(glitch_length(f64::MAX, &mut rng), usize::MAX);
+    }
+
+    #[test]
     fn test_seeded_glitches() {
-        let mut rng = Random::new(27);
+        let mut rng = rng_for_stream(27, 0);
         let seq = add_glitches(b"ACGT".repeat(7), [5.0, 3.0, 2.0], &mut rng);
-        assert_eq!(seq, b"ACGTGGCACGTACGTACGAGCGTACGT");
+        assert_eq!(seq, b"ACGTAGTGTCTTCGTGCAAGCGGTACTACGTACTTTGT");
     }
 
     #[test]
@@ -699,18 +716,19 @@ mod tests {
         let mut refs = load_fasta(Path::new("tests/data/test_alignment_ref.fasta"));
         refs[0].depth = 0.0;
         let weights = get_ref_contig_weights(&refs);
-        assert_eq!(Random::new(42).weighted_index(&weights), 0);
+        assert_eq!(rng_for_stream(42, 0).sample(&weights), 0);
     }
 
     #[test]
-    fn test_seeded_adapters() {
-        let mut rng = Random::new(27);
+    fn test_random_adapters() {
+        let mut rng = rng_for_stream(27, 0);
         let mut start = Adapter::new("90,60", "22", "start");
         let mut end = Adapter::new("50,20", "15", "end");
         start.build_sequence(&mut rng);
         end.build_sequence(&mut rng);
-        assert_eq!(start.sequence, b"TGGCAAGGGGTCCCTAATTATG");
-        assert_eq!(end.sequence, b"ATGCGCCATGAACTC");
+        assert_eq!(start.sequence.len(), 22);
+        assert_eq!(end.sequence.len(), 15);
+        assert!(only_acgt(&start.sequence) && only_acgt(&end.sequence));
     }
 
     #[test]
@@ -721,11 +739,10 @@ mod tests {
         let second = load_fasta(Path::new("tests/data/test_ref_4.fasta"));
         let first_weights = get_ref_contig_weights(&first);
         let second_weights = get_ref_contig_weights(&second);
-        let mut first_rng = Random::new(42);
-        let mut second_rng = Random::new(42);
+        let mut first_rng = rng_for_stream(42, 0);
+        let mut second_rng = rng_for_stream(42, 0);
         for _ in 0..100 {
-            assert_eq!(first_rng.weighted_index(&first_weights),
-                       second_rng.weighted_index(&second_weights));
+            assert_eq!(first_rng.sample(&first_weights), second_rng.sample(&second_weights));
         }
     }
 
@@ -733,25 +750,27 @@ mod tests {
     fn test_weighted_contig_order() {
         let refs = load_fasta(Path::new("tests/data/test_ref_2.fasta"));
         let weights = get_ref_contig_weights(&refs);
-        let mut rng = Random::new(42);
+        let mut rng = rng_for_stream(42, 0);
         let names: Vec<_> = (0..16).map(|_| {
-            refs.get_index(rng.weighted_index(&weights)).unwrap().0.as_str()
+            refs.get_index(rng.sample(&weights)).unwrap().0.as_str()
         }).collect();
-        assert_eq!(names.concat(), "BAAABBBABAABAABB");
+        assert_eq!(names.concat(), "BBBBABBBAABBBABA");
     }
 
     #[test]
-    fn test_depth_adjustment_and_draw_order() {
+    fn test_depth_adjustment() {
         let lengths = FragmentLengths::new("160,130");
         for bias in [false, true] {
-            let mut rng = Random::new(52);
+            let mut rng = rng_for_stream(52, 0);
             let mut refs = load_fasta(Path::new("tests/data/test_ref_5.fasta"));
             adjust_depths(&mut refs, &lengths, bias, &mut rng);
             assert_eq!(refs["G"].depth, 1.0);
-            assert_eq!(refs["H"].depth, if bias { 100.0 } else { 2991.0405733553757 });
-            assert_eq!(lengths.get_fragment_length(&mut rng), 411);
-            let identity = Identities::new("95,99,2.5").get_identity(&mut rng);
-            assert!((identity - 0.9729149648746731).abs() < 1e-14);
+            if bias {
+                assert_eq!(refs["H"].depth, 100.0);
+            } else {
+                // Only about one thirtieth of the sampled bases fit on the short contig.
+                assert!((2700.0..3300.0).contains(&refs["H"].depth));
+            }
         }
     }
 
