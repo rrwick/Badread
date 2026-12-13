@@ -169,7 +169,10 @@ pub fn load_fasta(path: &Path) -> Reference {
         if let Some(header) = line.strip_prefix('>') {
             let name = header.split_whitespace().next()
                              .unwrap_or_else(|| quit_with_error("missing FASTA name"));
-            let (index, _) = contigs.insert_full(name.to_owned(), Contig::new(header));
+            let (index, previous) = contigs.insert_full(name.to_owned(), Contig::new(header));
+            if previous.is_some() {
+                quit_with_error(&format!("duplicate FASTA name: {name}"));
+            }
             current = Some(index);
         } else if let Some(i) = current {
             contigs[i].sequence.extend(line.bytes().map(|b| b.to_ascii_uppercase()));
@@ -344,6 +347,12 @@ mod tests {
         assert_eq!(bad["C"].depth, 1.0);
         let hairpins = load_fasta(Path::new("tests/data/hairpin.fasta"));
         assert!(hairpins["left"].hairpin_left && hairpins["right"].hairpin_right);
+    }
+
+    #[test]
+    #[should_panic(expected = "duplicate FASTA name: contig_1")]
+    fn test_duplicate_fasta_name() {
+        load_fasta(Path::new("tests/data/duplicate_names.fasta"));
     }
 
     #[test]
