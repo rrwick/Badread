@@ -193,7 +193,7 @@ struct FragmentGenerator {
 
 impl FragmentGenerator {
     fn build_fragment(&self, rng: &mut impl Rng) -> Result<(Vec<u8>, String), &'static str> {
-        let start_len = self.start.fragment_length(rng)?;
+        let start_len = self.start.fragment_length(rng);
         let mut fragment = self.start.sequence[self.start.sequence.len() - start_len..].to_vec();
         let (seq, mut info) = self.get_fragment(rng)?;
         fragment.extend_from_slice(&seq);
@@ -212,7 +212,7 @@ impl FragmentGenerator {
             info.push_str(" chimera ");
             info.push_str(&next_info);
         }
-        let end_len = self.end.fragment_length(rng)?;
+        let end_len = self.end.fragment_length(rng);
         fragment.extend_from_slice(&self.end.sequence[..end_len]);
         Ok((add_glitches(fragment, self.glitches, rng), info))
     }
@@ -570,6 +570,7 @@ fn get_target_size(ref_size: usize, quantity: &str) -> usize {
 struct Adapter {
     rate: f64,
     amount: f64,
+    beta: Option<Beta<f64>>,
     sequence: Vec<u8>,
     random_length: Option<usize>,
 }
@@ -577,17 +578,21 @@ struct Adapter {
 impl Adapter {
     fn new(settings: &str, sequence: &str, which: &str) -> Self {
         let [rate, amount] = parameters(settings, &format!("{which}_adapter"));
+        if !(0.0..=100.0).contains(&rate) {
+            quit_with_error(&format!("--{which}_adapter rate must be between 0 and 100"));
+        }
+        if !(0.0..=100.0).contains(&amount) {
+            quit_with_error(&format!("--{which}_adapter amount must be between 0 and 100"));
+        }
         let random_length = sequence.parse().ok();
         let sequence = sequence.to_ascii_uppercase().into_bytes();
         if random_length.is_none() && !only_acgt(&sequence) {
             quit_with_error(&format!("--{which}_adapter_seq must be a DNA sequence or a number"));
         }
-        Self {
-            rate: rate / 100.0,
-            amount: amount / 100.0,
-            sequence,
-            random_length,
-        }
+        let amount = amount / 100.0;
+        let a = 2.0 * amount;
+        let beta = (amount > 0.0 && amount < 1.0).then(|| Beta::new(a, 2.0 - a).unwrap());
+        Self { rate: rate / 100.0, amount, beta, sequence, random_length }
     }
 
     fn build_sequence(&mut self, rng: &mut impl Rng) {
@@ -596,24 +601,17 @@ impl Adapter {
         }
     }
 
-    fn fragment_length(&self, rng: &mut impl Rng) -> Result<usize, &'static str> {
+    fn fragment_length(&self, rng: &mut impl Rng) -> usize {
         if self.sequence.is_empty() || self.rate == 0.0 || self.amount == 0.0 {
-            return Ok(0);
-        }
-        if !(0.0..=1.0).contains(&self.rate) {
-            return Err("adapter rate must be between 0 and 100");
+            return 0;
         }
         if rng.random::<f64>() >= self.rate {
-            return Ok(0);
+            return 0;
         }
-        if self.amount == 1.0 {
-            return Ok(self.sequence.len());
+        match &self.beta {
+            Some(beta) => (self.sequence.len() as f64 * rng.sample(beta)) as usize,
+            None => self.sequence.len(),
         }
-        if !(0.0..1.0).contains(&self.amount) {
-            return Err("adapter amount must be between 0 and 100");
-        }
-        let a = 2.0 * self.amount;
-        Ok((self.sequence.len() as f64 * rng.sample(Beta::new(a, 2.0 - a).unwrap())) as usize)
     }
 
     fn print_summary(&self, which: &str) {
@@ -866,6 +864,18 @@ mod tests {
         refs[0].depth = 0.0;
         let weights = get_ref_contig_weights(&refs);
         assert_eq!(rng_for_stream(42, 0).sample(&weights), 0);
+    }
+
+    #[test]
+    #[should_panic(expected = "--start_adapter rate must be between 0 and 100")]
+    fn test_invalid_adapter_rate() {
+        Adapter::new("-1,0", "ACG", "start");
+    }
+
+    #[test]
+    #[should_panic(expected = "--end_adapter amount must be between 0 and 100")]
+    fn test_invalid_adapter_amount() {
+        Adapter::new("0,101", "ACG", "end");
     }
 
     #[test]
