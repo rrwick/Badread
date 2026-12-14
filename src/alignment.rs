@@ -99,11 +99,11 @@ fn parse_cigar(text: &str) -> Vec<(usize, u8)> {
         if op.is_ascii_digit() {
             length = length.checked_mul(10).and_then(|n| n.checked_add((op - b'0') as usize))
                            .unwrap_or_else(|| bad_paf());
-        } else if matches!(op, b'M' | b'I' | b'D') && length > 0 {
+        } else if matches!(op, b'M' | b'=' | b'X' | b'I' | b'D') && length > 0 {
             cigar.push((length, op));
             length = 0;
         } else {
-            quit_with_error("expected a PAF CIGAR with M, I and D operations");
+            quit_with_error("expected a PAF CIGAR with M, =, X, I and D operations");
         }
     }
     if length != 0 || cigar.is_empty() {

@@ -105,6 +105,17 @@ fn test_every_bundled_alternative() {
 }
 
 #[test]
+fn test_extended_paf_cigar() {
+    for text in ["3M1I1M1D1M", "1=1X1=1I1=1D1=", "1=1X1M1I1M1D1="] {
+        let cigar = super::parse_cigar(text);
+        let aligned = super::align_sequences(b"ACGTGA", b"123456", b"ATGGCA", &cigar, b'-');
+        assert_eq!(aligned.read, b"ACGTG-A");
+        assert_eq!(aligned.qualities, b"12345-6");
+        assert_eq!(aligned.reference, b"ATG-GCA");
+    }
+}
+
+#[test]
 fn test_paf_orientation_and_limit() {
     let path = std::path::Path::new("tests/data/test_alignment.paf");
     assert_eq!(super::load_alignments(path, Some(1)).len(), 1);
