@@ -168,7 +168,7 @@ Options:
 
 Required arguments:
   -r, --reference <REFERENCE>  Reference FASTA file (can be gzipped)
-  -q, --quantity <QUANTITY>    Either an absolute value (e.g. 250M) or a relative depth (e.g. 25x)
+  -q, --quantity <QUANTITY>    Number of bases (e.g. 500K, 250M, 1.5G) or relative depth (e.g. 25x)
 
 Simulation parameters:
   -l, --length <LENGTH>              Fragment length distribution (mean and stdev) [default:
@@ -187,9 +187,9 @@ Simulation parameters:
 
 Adapters:
       --start_adapter <START_ADAPTER>
-          Adapter parameters for read starts (rate and amount) [default: 90,60]
+          Adapter parameters for read starts (rate and amount, both as percentages) [default: 90,60]
       --end_adapter <END_ADAPTER>
-          Adapter parameters for read ends (rate and amount) [default: 50,20]
+          Adapter parameters for read ends (rate and amount, both as percentages) [default: 50,20]
       --start_adapter_seq <START_ADAPTER_SEQ>
           Adapter sequence for read starts, or a length for a random sequence [default:
           AATGTACTTCGTTCAGTTACGTATTGCT]

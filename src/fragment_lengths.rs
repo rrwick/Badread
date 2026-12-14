@@ -32,7 +32,8 @@ impl FragmentLengths {
     pub fn new(text: &str) -> Self {
         let [mean, stdev] = parameters(text, "length");
         if mean <= MIN_MEAN_READ_LENGTH {
-            quit_with_error(&format!("mean read length must be at least {MIN_MEAN_READ_LENGTH}"));
+            quit_with_error(&format!("mean read length must be greater than {}",
+                                     MIN_MEAN_READ_LENGTH));
         }
         if stdev < 0.0 {
             quit_with_error("read length stdev cannot be negative");
@@ -141,7 +142,7 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "mean read length must be at least")]
+    #[should_panic(expected = "mean read length must be greater than 100")]
     fn test_minimum_mean_length() {
         // v0.4.2 rejects the boundary value too.
         FragmentLengths::new("100,0");

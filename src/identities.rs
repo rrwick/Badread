@@ -32,7 +32,8 @@ impl Identities {
         match *parse_values(text, "identity").as_slice() {
             [mean, stdev] => {
                 if mean <= MIN_MEAN_READ_QSCORE {
-                    quit_with_error(&format!("mean read identity must be at least {MIN_MEAN_READ_QSCORE}"));
+                    quit_with_error(&format!("mean read qscore must be greater than {}",
+                                             MIN_MEAN_READ_QSCORE));
                 }
                 if stdev < 0.0 {
                     quit_with_error("read qscore stdev cannot be negative");
@@ -45,8 +46,8 @@ impl Identities {
                         quit_with_error(&format!("{label} read identity cannot be more than 100"));
                     }
                     if value <= MIN_MEAN_READ_IDENTITY {
-                        quit_with_error(&format!("{label} read identity must be at \
-                                                  least {MIN_MEAN_READ_IDENTITY}"));
+                        quit_with_error(&format!("{label} read identity must be greater than {}",
+                                                 MIN_MEAN_READ_IDENTITY));
                     }
                 }
                 if mean > max {
@@ -165,6 +166,18 @@ mod tests {
         let variance = samples.iter().map(|x| (x - mean).powi(2)).sum::<f64>() / samples.len() as f64;
         assert!((mean - 0.95).abs() < 0.002);
         assert!((variance.sqrt() - 0.025).abs() < 0.002);
+    }
+
+    #[test]
+    #[should_panic(expected = "mean read qscore must be greater than 5")]
+    fn test_minimum_mean_qscore() {
+        Identities::new("5,0");
+    }
+
+    #[test]
+    #[should_panic(expected = "mean read identity must be greater than 50")]
+    fn test_minimum_mean_identity() {
+        Identities::new("50,95,0");
     }
 
     #[test]

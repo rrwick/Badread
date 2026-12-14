@@ -54,7 +54,7 @@ struct SimulateArgs {
     #[arg(short, long, help_heading = "Required arguments")]
     reference: PathBuf,
 
-    /// Either an absolute value (e.g. 250M) or a relative depth (e.g. 25x)
+    /// Number of bases (e.g. 500K, 250M, 1.5G) or relative depth (e.g. 25x)
     #[arg(short, long, help_heading = "Required arguments")]
     quantity: String,
 
@@ -82,11 +82,11 @@ struct SimulateArgs {
     #[arg(short, long, default_value = "1", help_heading = "Simulation parameters")]
     threads: NonZeroU16,
 
-    /// Adapter parameters for read starts (rate and amount)
+    /// Adapter parameters for read starts (rate and amount, both as percentages)
     #[arg(long, default_value = "90,60", help_heading = "Adapters")]
     start_adapter: String,
 
-    /// Adapter parameters for read ends (rate and amount)
+    /// Adapter parameters for read ends (rate and amount, both as percentages)
     #[arg(long, default_value = "50,20", help_heading = "Adapters")]
     end_adapter: String,
 
@@ -130,15 +130,15 @@ struct SimulateArgs {
 
 #[derive(Args)]
 struct ModelInputs {
-    /// Reference FASTA file
+    /// Reference FASTA file (can be gzipped)
     #[arg(short, long, help_heading = "Required arguments")]
     reference: PathBuf,
 
-    /// FASTQ of real reads
+    /// FASTQ of real reads (can be gzipped)
     #[arg(short = 'R', long, help_heading = "Required arguments")]
     reads: PathBuf,
 
-    /// PAF alignment of reads to the reference
+    /// PAF alignment with cg and AS tags (can be gzipped)
     #[arg(short, long, help_heading = "Required arguments")]
     alignment: PathBuf,
 
