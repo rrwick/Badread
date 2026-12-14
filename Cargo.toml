@@ -1,6 +1,6 @@
 [package]
 name = "badread"
-version = "0.6.0-dev"
+version = "0.6.0"
 authors = ["Ryan Wick <rrwick@gmail.com>"]
 description = "A long read simulator that can imitate many types of read problems"
 repository = "https://github.com/rrwick/Badread"
