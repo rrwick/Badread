@@ -361,6 +361,7 @@ fn sequence_fragment(fragment: &[u8], target_identity: f64, error_model: &ErrorM
     // Buffer both ends so that the first and last bases can also receive errors.
     let k = error_model.kmer_size;
     let mut padded = get_random_sequence(k, rng);
+    padded.reserve_exact(fragment.len() + k);
     padded.extend_from_slice(fragment);
     padded.extend(get_random_sequence(k, rng));
     let n = padded.len();
@@ -416,6 +417,7 @@ fn sequence_fragment(fragment: &[u8], target_identity: f64, error_model: &ErrorM
     let start_trim: usize = bases[..k].iter().map(|s| s.len()).sum();
     let end_trim: usize = bases[n - k..].iter().map(|s| s.len()).sum();
     let seq = bases.concat();
+    drop(bases);
     let (qualities, identity) = get_qscores(&seq, &padded, qscore_model, rng);
     let end = seq.len() - end_trim;
     SimulatedRead {

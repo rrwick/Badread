@@ -144,8 +144,8 @@ pub fn get_qscores(seq: &[u8], fragment: &[u8], model: &QScoreModel,
                    rng: &mut impl Rng) -> (Vec<u8>, f64) {
     let cigar = align(seq, fragment);
     let identity = identity_from_cigar(&cigar);
-    let positions: Vec<_> = cigar.iter().enumerate()
-                                 .filter_map(|(i, &op)| (op != b'D').then_some(i)).collect();
+    let mut positions = Vec::with_capacity(seq.len());
+    positions.extend(cigar.iter().enumerate().filter_map(|(i, &op)| (op != b'D').then_some(i)));
     debug_assert_eq!(positions.len(), seq.len());
     let margin = (model.kmer_size - 1) / 2;
     let mut qualities = Vec::with_capacity(seq.len());
