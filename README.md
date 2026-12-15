@@ -36,7 +36,7 @@ Badread is published in the [Journal of Open Source Software](http://joss.theoj.
 
 ## 2026 update
 
-Badread was originally written in Python, but in December 2026, I reimplemented it (using AI) in Rust. Given the same inputs and random seed, Badread v0.5.0 (the first Rust version) should produce identical reads to v0.4.2 (the last Python version), but about 10× faster. The current version is even faster, more refined and functionally equivalent for most users, though its new RNG means that seeded output differs from earlier versions. For more details about the Python-to-Rust reimplementation of Badread, stay tuned for a blog post coming soon.
+Badread was originally written in Python, but in December 2026, I reimplemented it (using AI) in Rust. Given the same inputs and random seed, Badread v0.5.0 (the first Rust version) should produce identical reads to v0.4.2 (the last Python version), but about 10× faster. The current version is even faster, more refined and functionally equivalent for most users, though its new RNG means that seeded output differs from earlier versions. For more details about the Python-to-Rust reimplementation of Badread, see [this blog post](https://rrwick.github.io/2026/12/15/badread-rust.html).
 
 
 
